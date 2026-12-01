@@ -223,7 +223,7 @@ LABEL_FILTER='triggers && sanity' ./scripts/run-tests.sh
 | Hub | `hub` | `tests/hub/` |
 | Metrics | `metrics` | `tests/metrics/` |
 | Versions | `versions` | `tests/versions/` |
-| Tekton Kueue | `tekton-kueue`, `install`, `workload`, `webhook`, `admin`, `e2e` | `tests/tektonkueue/` |
+| Tekton Kueue | `tekton-kueue`, `install`, `workload`, `webhook`, `admin`, `multicluster` | `tests/tektonkueue/` |
 | TLS Scanner | `tls-scan` | `tests/tls/` |
 | Shipwright Build | `shipwright`, `buildah`, `s2i`, `buildpacks`, `buildpacks-extender` | `tests/shipwright/` |
 
@@ -263,7 +263,10 @@ EOF
 Repeat for every cluster. The index must contain the OpenShift Pipelines package
 and the channel selected with `--pipelines-channel` (default `latest`). Registry
 credentials must already be available to OLM if the index or payload is private.
-Use `--catalogsource` or `CATALOG_SOURCE` to select another prepared catalog.
+Pass the CatalogSource object name as `--catalogsource <name>` after `--`,
+just as for an OLM install. Alternatively, set `CATALOG_SOURCE=<name>` in
+the test process environment. Pass the index image in `spec.image` above,
+not as the `--catalogsource` value.
 Kueue and cert-manager continue to use `redhat-operators`.
 
 Bootstrap the required operators:
@@ -275,10 +278,11 @@ ginkgo run --procs=1 --label-filter='tekton-kueue && install' ./tests/tektonkueu
   --catalogsource custom-operators --pipelines-channel latest
 ```
 
-Validate multi-cluster PipelineRun execution:
+Validate multi-cluster PipelineRun execution on the prepared clusters. This
+workload uses the dedicated `multicluster` label, not the generic `e2e` label:
 
 ```bash
-ginkgo run --procs=1 --grace-period=25m --label-filter='tekton-kueue && workload' ./tests/tektonkueue -- \
+ginkgo run --procs=1 --grace-period=25m --label-filter='multicluster && workload' ./tests/tektonkueue -- \
   --kubeconfig /path/to/hub \
   --spoke-kubeconfig /path/to/spoke-1 \
   --spoke-kubeconfig /path/to/spoke-2 \
@@ -290,7 +294,7 @@ catalog or channel. Prepare the desired build first; the test does not switch an
 administrator's installation. A matching subscription can still select different
 payloads over time, so retain the installed CSV and index digest with your results.
 
-Repeat `--spoke-kubeconfig` for additional spokes and optionally provide one matching `--spoke-context` per spoke. The workload test makes every configured spoke eligible and submits two hub PipelineRuns: one without a queue label and one with a distinct valid queue label. It verifies webhook defaulting and preservation, worker `managedBy` removal, Running and terminal status propagation, execution on exactly one spoke, and marker-bearing step logs.
+Repeat `--spoke-kubeconfig` for additional spokes and optionally provide one matching `--spoke-context` per spoke. The workload test sets up the hub and spokes once for both queue scenarios. It makes every configured spoke eligible and submits two hub PipelineRuns: one without a queue label and one with a distinct valid queue label. It verifies webhook defaulting and preservation, worker `managedBy` removal, Running and terminal status propagation, execution on exactly one spoke, and marker-bearing step logs.
 
 The workload test temporarily configures and restores `TektonConfig.spec.scheduler`, Kueue, scoped worker credentials, RBAC, queues, and test-owned network access. Test namespaces and resources are removed even after failure. OLM operator installations remain available, matching the install suite. Secret synchronization, CEL routing, and NetworkPolicy behavior are separate coverage.
 
