@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 
 	. "github.com/onsi/ginkgo/v2" //nolint:revive,staticcheck // dot import is idiomatic for Ginkgo
 	. "github.com/onsi/gomega"    //nolint:revive,staticcheck // dot import is idiomatic for Gomega
+	pipelineconfig "github.com/tektoncd/pipeline/pkg/apis/config"
 
 	"github.com/openshift-pipelines/release-tests-ginkgo/pkg/clients"
 	"github.com/openshift-pipelines/release-tests-ginkgo/pkg/config"
@@ -79,13 +81,17 @@ var _ = SynchronizedBeforeSuite(
 // Each Describe block gets its own namespace automatically.
 var _ = hooks.AutoNamespacePerDescribe(&lastNamespace, func() *clients.Clients { return sharedClients })
 
+var _ = BeforeEach(func() {
+	report := CurrentSpecReport()
+	if slices.Contains(report.Labels(), "pipelines-in-pipelines") {
+		GinkgoWriter.Printf("PiP scenario: %s\n", report.FullText())
+	}
+})
+
 var _ = AfterSuite(func() {
 	hooks.CleanupNamespaces()
 	CleanupClusterResolverNamespaces() // Cleanup shared namespaces for cluster resolver tests
-	// The failure probe shares this repository scratch directory with its parent.
-	if os.Getenv("PIP_FAILURE_PROBE") != "1" {
-		_ = config.RemoveTempDir()
-	}
+	_ = config.RemoveTempDir()
 })
 
 func requireNestedPipelineFeature(ctx context.Context) {
@@ -109,8 +115,13 @@ func requireNestedPipelineFeature(ctx context.Context) {
 		By("Restore the original Pipeline feature configuration")
 		setNestedFlags(cleanupCtx, original, flags.Data)
 	}, NodeTimeout(5*time.Minute))
-	setNestedFlags(ctx, map[string]interface{}{"enable-api-fields": "alpha", "disable-inline-spec": "false"},
-		map[string]string{"enable-api-fields": "alpha", "disable-inline-spec": "false"})
+	setNestedAPIFields(ctx, "alpha")
+}
+
+func setNestedAPIFields(ctx context.Context, level string) {
+	// The operator accepts an empty value or a resource list, not a boolean.
+	setNestedFlags(ctx, map[string]interface{}{"enable-api-fields": level, "disable-inline-spec": pipelineconfig.DefaultDisableInlineSpec},
+		map[string]string{"enable-api-fields": level, "disable-inline-spec": pipelineconfig.DefaultDisableInlineSpec})
 }
 
 func setNestedFlags(ctx context.Context, fields map[string]interface{}, expected map[string]string) {

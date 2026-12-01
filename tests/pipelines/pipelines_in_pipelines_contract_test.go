@@ -50,11 +50,9 @@ var _ = Describe("Pipelines-in-Pipelines contracts: PIPELINES-49", Ordered, Seri
 			It("rejects nested "+tc.field+" with alpha disabled but ordinary inline specs enabled", SpecTimeout(12*time.Minute), func(ctx SpecContext) {
 				// Given beta fields, inline specs enabled, and cleanup registered before changing flags.
 				DeferCleanup(func(cleanupCtx SpecContext) {
-					setNestedFlags(cleanupCtx, map[string]interface{}{"enable-api-fields": "alpha", "disable-inline-spec": "false"},
-						map[string]string{"enable-api-fields": "alpha", "disable-inline-spec": "false"})
+					setNestedAPIFields(cleanupCtx, "alpha")
 				}, NodeTimeout(5*time.Minute))
-				setNestedFlags(ctx, map[string]interface{}{"enable-api-fields": "beta", "disable-inline-spec": "false"},
-					map[string]string{"enable-api-fields": "beta", "disable-inline-spec": "false"})
+				setNestedAPIFields(ctx, "beta")
 				bounded, cancel := context.WithTimeout(ctx, 10*time.Minute)
 				defer cancel()
 				data, err := os.ReadFile(config.Path("testdata/v1beta1/pipelinerun/pipelinerun-with-pipelinespec-and-taskspec.yaml"))
