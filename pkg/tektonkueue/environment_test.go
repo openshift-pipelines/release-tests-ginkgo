@@ -207,6 +207,61 @@ func TestUpdateLocalQueueStopPolicy(t *testing.T) {
 	}
 }
 
+func TestWaitForQueueActiveRejectsStaleAndUnknownConditions(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		status     string
+		generation int64
+		wantActive bool
+	}{
+		{name: "stale stopped", status: "False", generation: 1},
+		{name: "unknown", status: "Unknown", generation: 2},
+		{name: "stale active", status: "True", generation: 1, wantActive: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			environment := &Environment{Prefix: "queue", Namespace: "test"}
+			queue := object("LocalQueue", environment.Prefix, environment.Namespace, nil)
+			queue.SetGeneration(2)
+			queue.Object["status"] = map[string]any{"conditions": []any{map[string]any{
+				"type": "Active", "status": tc.status, "observedGeneration": tc.generation,
+			}}}
+			dynamicClient := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), queue)
+			cluster := Cluster{Name: "spoke", Clients: &clients.Clients{Dynamic: dynamicClient}}
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel() // Poll once without waiting if the condition is rightly rejected.
+			if err := environment.waitForQueueActive(ctx, cluster, tc.wantActive); !errors.Is(err, context.Canceled) {
+				t.Fatalf("waitForQueueActive = %v, want context cancellation", err)
+			}
+		})
+	}
+}
+
+func TestQueueCleanupContinuesAfterStoppedQueueDisappears(t *testing.T) {
+	environment := &Environment{Prefix: "queue", Namespace: "test"}
+	queue := object("LocalQueue", environment.Prefix, environment.Namespace, map[string]any{"clusterQueue": "test"})
+	queue.SetLabels(environment.ownedLabels())
+	queue.SetGeneration(1)
+	queue.Object["status"] = map[string]any{"conditions": []any{map[string]any{
+		"type": "Active", "status": "False", "reason": "Stopped", "observedGeneration": int64(1),
+	}}}
+	dynamicClient := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), queue)
+	cluster := Cluster{Name: "spoke", Clients: &clients.Clients{Dynamic: dynamicClient}}
+	cleaned := false
+	environment.addCleanup(func(context.Context) error {
+		cleaned = true
+		return nil
+	})
+	if _, err := environment.stopLocalQueue(t.Context(), cluster, queueStopPolicyHold); err != nil {
+		t.Fatal(err)
+	}
+	if err := dynamicClient.Resource(localQueueGVR).Namespace(environment.Namespace).Delete(t.Context(), environment.Prefix, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := environment.Cleanup(t.Context()); err != nil || !cleaned {
+		t.Fatalf("cleanup error = %v, earlier cleanup ran = %t", err, cleaned)
+	}
+}
+
 func TestEnvironmentRejectsDuplicateClusters(t *testing.T) {
 	cluster := func(name string) Cluster {
 		return Cluster{Name: name, Clients: &clients.Clients{KubeConfig: &rest.Config{Host: "https://same.example.test"}}}

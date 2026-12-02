@@ -446,13 +446,21 @@ func (e *Environment) waitForKueueResources(ctx context.Context) error {
 }
 
 func (e *Environment) stopLocalQueue(ctx context.Context, cluster Cluster, policy string) (cleanupFunc, error) {
+	restored := false
 	restore := func(restoreCtx context.Context) error {
 		if err := e.updateLocalQueueStopPolicy(restoreCtx, cluster, nil); err != nil {
 			return err
 		}
+		restored = true
 		return e.waitForQueueActive(restoreCtx, cluster, true)
 	}
-	e.addCleanup(restore)
+	// Teardown needs the policy restored, not an active queue that can accept more work.
+	e.addCleanup(func(cleanupCtx context.Context) error {
+		if restored {
+			return nil
+		}
+		return ignoreNotFound(e.updateLocalQueueStopPolicy(cleanupCtx, cluster, nil))
+	})
 	if err := e.updateLocalQueueStopPolicy(ctx, cluster, &policy); err != nil {
 		return nil, err
 	}
@@ -484,15 +492,33 @@ func (e *Environment) updateLocalQueueStopPolicy(ctx context.Context, cluster Cl
 
 func (e *Environment) waitForQueueActive(ctx context.Context, cluster Cluster, want bool) error {
 	resource := cluster.Clients.Dynamic.Resource(localQueueGVR).Namespace(e.Namespace)
+	wantStatus := string(metav1.ConditionFalse)
+	if want {
+		wantStatus = string(metav1.ConditionTrue)
+	}
 	var last string
 	err := wait.PollUntilContextTimeout(ctx, pollInterval, 5*time.Minute, true, func(ctx context.Context) (bool, error) {
 		queue, err := resource.Get(ctx, e.Prefix, metav1.GetOptions{})
 		if err != nil {
-			return false, nil
+			return false, err
 		}
-		status, detail, found := conditionStatus(queue, "Active")
-		last = detail
-		return found && (status == "True") == want, nil
+		conditions, _, err := unstructured.NestedSlice(queue.Object, "status", "conditions")
+		if err != nil {
+			return false, err
+		}
+		for _, item := range conditions {
+			condition, ok := item.(map[string]any)
+			if !ok || condition["type"] != "Active" {
+				continue
+			}
+			observed, found, err := unstructured.NestedInt64(condition, "observedGeneration")
+			last = fmt.Sprintf("status=%v reason=%v observedGeneration=%v generation=%d",
+				condition["status"], condition["reason"], condition["observedGeneration"], queue.GetGeneration())
+			return found && observed == queue.GetGeneration() && condition["status"] == wantStatus &&
+				(want || condition["reason"] == "Stopped"), err
+		}
+		last = "Active condition not reported"
+		return false, nil
 	})
 	if err != nil {
 		return fmt.Errorf("LocalQueue %s on %s active=%t was not observed (%s): %w", e.Prefix, cluster.Name, want, last, err)

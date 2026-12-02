@@ -10,13 +10,67 @@ import (
 	"time"
 
 	pipelinev1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
+	pipelinefake "github.com/tektoncd/pipeline/pkg/client/clientset/versioned/fake"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+	"knative.dev/pkg/apis"
 
 	"github.com/openshift-pipelines/release-tests-ginkgo/pkg/clients"
 )
+
+func TestWorkerExecutionCountRejectsWrongRuns(t *testing.T) {
+	for _, tc := range []struct {
+		second string
+		want   string
+	}{
+		{second: "quota-2"},
+		{second: "quota-3", want: "quota-blocked"},
+		{second: "quota-1", want: "appeared on both"},
+	} {
+		t.Run(tc.second, func(t *testing.T) {
+			spokes := make([]Cluster, 0, 2)
+			for i, name := range []string{"quota-1", tc.second} {
+				run := &pipelinev1.PipelineRun{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "test"}}
+				client := pipelinefake.NewSimpleClientset(run).TektonV1().PipelineRuns("test")
+				spokes = append(spokes, Cluster{
+					Name: []string{"first", "second"}[i], Clients: &clients.Clients{PipelineRunClient: client},
+				})
+			}
+			environment := &Environment{Spokes: spokes}
+			err := environment.waitForWorkerExecutionCount(t.Context(), []string{"quota-1", "quota-2", "quota-3"}, "quota-3", 2)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("waitForWorkerExecutionCount = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestFailedCompletionRejectsUnrelatedPipelineRunFailure(t *testing.T) {
+	run := &pipelinev1.PipelineRun{ObjectMeta: metav1.ObjectMeta{Name: "run", Namespace: "test"}}
+	run.Status.SetCondition(&apis.Condition{Type: apis.ConditionSucceeded, Status: corev1.ConditionFalse, Reason: "PipelineRunTimeout"})
+	client := pipelinefake.NewSimpleClientset(run).TektonV1().PipelineRuns("test")
+	workload := object("Workload", "workload", "test", nil)
+	workload.Object["status"] = map[string]any{"conditions": []any{map[string]any{"type": "Finished", "status": "True"}}}
+	environment := &Environment{Namespace: "test", Hub: Cluster{Clients: &clients.Clients{
+		PipelineRunClient: client, Dynamic: dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), workload),
+	}}}
+	spoke := Cluster{Name: "spoke", Clients: &clients.Clients{
+		PipelineRunClient: pipelinefake.NewSimpleClientset().TektonV1().PipelineRuns("test"),
+		Dynamic:           dynamicfake.NewSimpleDynamicClient(runtime.NewScheme()),
+	}}
+	err := environment.waitForFailedCompletion(t.Context(), &lifecycleRun{run: run, execution: &execution{workloadName: "workload"}}, spoke)
+	if err == nil || !strings.Contains(err.Error(), "terminated without reporting cancellation (PipelineRunTimeout:") {
+		t.Fatalf("waitForFailedCompletion = %v, want the unrelated timeout rejected", err)
+	}
+}
 
 func TestNewPipelineRunLeavesWebhookDefaultsUnset(t *testing.T) {
 	environment := &Environment{Prefix: "test", Namespace: "test"}

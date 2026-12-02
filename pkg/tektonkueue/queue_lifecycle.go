@@ -7,11 +7,13 @@ import (
 	"time"
 
 	pipelinev1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/util/retry"
+	"knative.dev/pkg/apis"
 )
 
 const lifecycleRunDuration = 10 * time.Minute
@@ -74,7 +76,7 @@ func (e *Environment) exerciseQuotaAndCancellation(ctx context.Context) error {
 	if active > 2 {
 		active = 2
 	}
-	if err := e.waitForWorkerExecutionCount(ctx, pipelineRunNames(runs), active); err != nil {
+	if err := e.waitForWorkerExecutionCount(ctx, pipelineRunNames(runs), runs[2].run.Name, active); err != nil {
 		return err
 	}
 
@@ -82,6 +84,10 @@ func (e *Environment) exerciseQuotaAndCancellation(ctx context.Context) error {
 		return err
 	}
 	if err := e.waitForFailedCompletion(ctx, runs[0], firstSpoke); err != nil {
+		return err
+	}
+	// Prove cancellation freed hub quota before deleting another reservation.
+	if err := e.waitForWorkloadCondition(ctx, e.Hub, runs[2].execution.workloadName, "QuotaReserved", "True", ""); err != nil {
 		return err
 	}
 
@@ -277,16 +283,24 @@ func (e *Environment) ensureWorkloadConditionNotTrue(ctx context.Context, cluste
 	})
 }
 
-func (e *Environment) waitForWorkerExecutionCount(ctx context.Context, runNames []string, want int) error {
+func (e *Environment) waitForWorkerExecutionCount(ctx context.Context, runNames []string, blocked string, want int) error {
 	var last string
 	err := wait.PollUntilContextTimeout(ctx, pollInterval, 10*time.Minute, true, func(ctx context.Context) (bool, error) {
 		total := 0
 		counts := make([]string, 0, len(e.Spokes))
+		seen := make(map[string]string, len(runNames))
 		for _, spoke := range e.Spokes {
 			count := 0
 			for _, runName := range runNames {
 				worker, err := spoke.Clients.PipelineRunClient.Get(ctx, runName, metav1.GetOptions{})
 				if err == nil {
+					if runName == blocked {
+						return false, fmt.Errorf("quota-blocked PipelineRun %s appeared on %s", runName, spoke.Name)
+					}
+					if previous, exists := seen[runName]; exists {
+						return false, fmt.Errorf("PipelineRun %s appeared on both %s and %s", runName, previous, spoke.Name)
+					}
+					seen[runName] = spoke.Name
 					if worker.Spec.ManagedBy != nil {
 						return false, fmt.Errorf("worker PipelineRun %s on %s retained managedBy %q", runName, spoke.Name, *worker.Spec.ManagedBy)
 					}
@@ -381,12 +395,16 @@ func (e *Environment) waitForFailedCompletion(ctx context.Context, run *lifecycl
 		if err != nil {
 			return false, err
 		}
-		terminal, succeeded, state := pipelineRunState(hub)
+		terminal, _, state := pipelineRunState(hub)
 		last = state
-		if terminal && succeeded {
-			return false, fmt.Errorf("canceled PipelineRun %s unexpectedly succeeded", run.run.Name)
+		if !terminal {
+			return false, nil
 		}
-		return terminal, nil
+		condition := hub.Status.GetCondition(apis.ConditionSucceeded)
+		if condition.Status != corev1.ConditionFalse || condition.Reason != pipelinev1.PipelineRunReasonCancelled.String() {
+			return false, fmt.Errorf("PipelineRun %s terminated without reporting cancellation (%s)", run.run.Name, state)
+		}
+		return true, nil
 	})
 	if err != nil {
 		return fmt.Errorf("hub did not report worker cancellation for PipelineRun %s (%s): %w", run.run.Name, last, err)
@@ -428,7 +446,8 @@ func (e *Environment) deleteHubExecution(ctx context.Context, run *lifecycleRun)
 		if !e.owns(current.Labels) || current.UID != run.run.UID {
 			return fmt.Errorf("refusing to delete replacement PipelineRun %s", run.run.Name)
 		}
-		if err := e.Hub.Clients.PipelineRunClient.Delete(ctx, run.run.Name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+		options := metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &run.run.UID}}
+		if err := e.Hub.Clients.PipelineRunClient.Delete(ctx, run.run.Name, options); err != nil && !apierrors.IsNotFound(err) {
 			return err
 		}
 	} else if !apierrors.IsNotFound(err) {

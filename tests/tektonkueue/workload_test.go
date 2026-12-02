@@ -15,7 +15,7 @@ import (
 )
 
 var _ = Describe("Multi-cluster PipelineRun execution", Serial, Label("tekton-kueue", "workload", "webhook", "admin", "e2e"), func() {
-	It("defaults and preserves queue labels while executing hub PipelineRuns on a spoke", NodeTimeout(2*time.Hour), func(specCtx SpecContext) {
+	It("defaults and preserves queue labels and validates the multicluster queue lifecycle", NodeTimeout(2*time.Hour), func(specCtx SpecContext) {
 		prefix := "rtg-mk-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 		type target struct {
 			name   string
