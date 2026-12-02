@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -412,14 +413,17 @@ func Read(path string) ([]byte, error) {
 	return os.ReadFile(File(path))
 }
 
-// TempDir returns the path to the temporary directory, creating it if it does not exist.
+var processTempDir = sync.OnceValues(func() (string, error) {
+	return os.MkdirTemp("", "release-tests-ginkgo-")
+})
+
+// TempDir returns the current process's scratch directory, recreating it after cleanup if needed.
 func TempDir() (string, error) {
-	tmp := filepath.Join(Dir(), "..", "tmp")
-	if _, err := os.Stat(tmp); os.IsNotExist(err) {
-		err := os.Mkdir(tmp, 0o750) //nolint:mnd // standard directory permission
-		return tmp, err
+	tmp, err := processTempDir()
+	if err != nil {
+		return "", err
 	}
-	return tmp, nil
+	return tmp, os.MkdirAll(tmp, 0o700)
 }
 
 // TempFile returns the full path of a file within the temporary directory.
@@ -434,7 +438,7 @@ func TempFile(elem ...string) (string, error) {
 
 // RemoveTempDir removes the temporary directory and all its contents.
 func RemoveTempDir() error {
-	tmp, err := TempDir()
+	tmp, err := processTempDir()
 	if err != nil {
 		return fmt.Errorf("failed to get temp dir: %w", err)
 	}

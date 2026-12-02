@@ -1,11 +1,24 @@
 package pipelines_test
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
+	"fmt"
+	"os"
+	"slices"
 	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
 
 	. "github.com/onsi/ginkgo/v2" //nolint:revive,staticcheck // dot import is idiomatic for Ginkgo
 	. "github.com/onsi/gomega"    //nolint:revive,staticcheck // dot import is idiomatic for Gomega
+	pipelineconfig "github.com/tektoncd/pipeline/pkg/apis/config"
 
 	"github.com/openshift-pipelines/release-tests-ginkgo/pkg/clients"
 	"github.com/openshift-pipelines/release-tests-ginkgo/pkg/config"
@@ -69,8 +82,87 @@ var _ = SynchronizedBeforeSuite(
 // Each Describe block gets its own namespace automatically.
 var _ = hooks.AutoNamespacePerDescribe(&lastNamespace, func() *clients.Clients { return sharedClients })
 
+var _ = BeforeEach(func() {
+	report := CurrentSpecReport()
+	if slices.Contains(report.Labels(), "pipelines-in-pipelines") {
+		GinkgoWriter.Printf("PiP scenario: %s\n", report.FullText())
+	}
+})
+
 var _ = AfterSuite(func() {
 	hooks.CleanupNamespaces()
 	CleanupClusterResolverNamespaces() // Cleanup shared namespaces for cluster resolver tests
 	_ = config.RemoveTempDir()
 })
+
+func requireNestedPipelineFeature(ctx context.Context) {
+	By("Enable alpha Pipeline fields and inline specs for this serial test group")
+	tc, err := sharedClients.TektonConfig().Get(ctx, "config", metav1.GetOptions{})
+	Expect(err).NotTo(HaveOccurred())
+	namespace := cmp.Or(os.Getenv("TEKTON_PIPELINES_NAMESPACE"), config.TargetNamespace)
+	flags, err := sharedClients.KubeClient.Kube.CoreV1().ConfigMaps(namespace).Get(ctx, "feature-flags", metav1.GetOptions{})
+	Expect(err).NotTo(HaveOccurred())
+	original := map[string]interface{}{
+		"enable-api-fields":   nil,
+		"disable-inline-spec": nil,
+	}
+	if tc.Spec.Pipeline.EnableApiFields != "" {
+		original["enable-api-fields"] = tc.Spec.Pipeline.EnableApiFields
+	}
+	if tc.Spec.Pipeline.DisableInlineSpec != "" {
+		original["disable-inline-spec"] = tc.Spec.Pipeline.DisableInlineSpec
+	}
+	DeferCleanup(func(cleanupCtx SpecContext) {
+		By("Restore the original Pipeline feature configuration")
+		setNestedFlags(cleanupCtx, original, flags.Data)
+	}, NodeTimeout(5*time.Minute))
+	setNestedAPIFields(ctx, "alpha")
+}
+
+func setNestedAPIFields(ctx context.Context, level string) {
+	// An omitted key and the empty default both allow inline specs. Override
+	// any nonempty resource list for these cases, then restore it during cleanup.
+	setNestedFlags(ctx, map[string]interface{}{"enable-api-fields": level, "disable-inline-spec": pipelineconfig.DefaultDisableInlineSpec},
+		map[string]string{"enable-api-fields": level, "disable-inline-spec": pipelineconfig.DefaultDisableInlineSpec})
+}
+
+func setNestedFlags(ctx context.Context, fields map[string]interface{}, expected map[string]string) {
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Minute)
+	defer cancel()
+	namespace := cmp.Or(os.Getenv("TEKTON_PIPELINES_NAMESPACE"), config.TargetNamespace)
+	client := sharedClients.KubeClient.Kube.CoreV1().ConfigMaps(namespace)
+	list, err := client.List(ctx, metav1.ListOptions{FieldSelector: "metadata.name=feature-flags"})
+	Expect(err).NotTo(HaveOccurred())
+	stream, err := client.Watch(ctx, metav1.ListOptions{FieldSelector: "metadata.name=feature-flags", ResourceVersion: list.ResourceVersion})
+	Expect(err).NotTo(HaveOccurred())
+	defer stream.Stop()
+	patch, err := json.Marshal(map[string]interface{}{"spec": map[string]interface{}{"pipeline": fields}})
+	Expect(err).NotTo(HaveOccurred())
+	_, err = sharedClients.TektonConfig().Patch(ctx, "config", types.MergePatchType, patch, metav1.PatchOptions{})
+	Expect(err).NotTo(HaveOccurred(), "patching TektonConfig for feature-flags in %s: %v", namespace, fields)
+	matches := func(cm *corev1.ConfigMap) bool {
+		return cm.Data["enable-api-fields"] == expected["enable-api-fields"] &&
+			cm.Data["disable-inline-spec"] == expected["disable-inline-spec"]
+	}
+	for i := range list.Items {
+		if matches(&list.Items[i]) {
+			return
+		}
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			Fail(fmt.Sprintf("feature-flags in %s did not reconcile to enable-api-fields=%q, disable-inline-spec=%q: %v",
+				namespace, expected["enable-api-fields"], expected["disable-inline-spec"], ctx.Err()))
+			return
+		case event, open := <-stream.ResultChan():
+			Expect(open).To(BeTrue(), "feature-flags watch closed before reconciliation")
+			if event.Type == watch.Error {
+				Expect(apierrors.FromObject(event.Object)).NotTo(HaveOccurred())
+			}
+			if cm, ok := event.Object.(*corev1.ConfigMap); ok && event.Type != watch.Deleted && matches(cm) {
+				return
+			}
+		}
+	}
+}
