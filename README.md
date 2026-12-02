@@ -134,7 +134,7 @@ ginkgo run --timeout=30m ./tests/operator/
 
 ### Run all feature tests (exclude install/upgrade/uninstall)
 ```bash
-ginkgo run --label-filter='!install && !upgrade && !uninstall' --timeout=60m ./tests/...
+ginkgo run --skip-package=kindmulticluster --label-filter='!install && !upgrade && !uninstall' --timeout=60m ./tests/...
 ```
 
 ## Running Tests on a Fresh Cluster
@@ -179,7 +179,7 @@ ginkgo run --label-filter=admin --timeout=30m ./tests/...
 
 ### Run in parallel
 ```bash
-ginkgo run -p --timeout=30m ./tests/...
+ginkgo run -p --skip-package=kindmulticluster --timeout=30m ./tests/...
 ```
 
 ### Generate a JUnit report
@@ -201,6 +201,9 @@ ginkgo run --label-filter=sanity --timeout=30m --junit-report=report.xml ./tests
 | `disconnected` | `disconnected` | `tests/...` |
 | `all` | *(none)* | `tests/...` |
 | `<any string>` | used directly as `--label-filter` | `tests/...` |
+
+Recursive wrapper runs exclude the dedicated Kind suite. For raw recursive
+Ginkgo invocations, use `--skip-package=kindmulticluster` to do the same.
 
 ```bash
 ./scripts/run-tests.sh e2e
@@ -241,9 +244,10 @@ When adding new tests:
 
 Provide one hub kubeconfig and at least one spoke kubeconfig. Test-binary flags must follow `--`.
 
-This suite defaults Pipelines subscriptions to `custom-operators` so it can test
-nightly or stage builds. Before running, publish the desired operator index and
-create its CatalogSource on **each hub and spoke**:
+The install specs default to `redhat-operators`. The workload spec defaults to
+`custom-operators` for nightly or stage builds. To test a nightly or stage
+build, publish the desired operator index and create its CatalogSource on
+**each hub and spoke**:
 
 ```bash
 # Set PIPELINES_INDEX_IMAGE to the nightly or stage index image you want to test.

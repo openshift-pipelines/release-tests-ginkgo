@@ -29,10 +29,13 @@ var _ = Describe("Multi-cluster PipelineRun execution: PIPELINES-42", Serial, La
 			targets = append(targets, target{name: fmt.Sprintf("spoke-%d", i+1), config: cfg})
 		}
 
+		pipeline := olmpkg.PipelinePrerequisite()
+		pipeline.CatalogSource = config.Flags.CatalogSourceOr("custom-operators")
+		prerequisites := append([]olmpkg.OperatorPrerequisite{pipeline}, olmpkg.MulticlusterPrerequisites()...)
 		configured := make([]workload.Cluster, 0, len(targets))
 		for _, target := range targets {
 			By(fmt.Sprintf("[%s] bootstrapping operators: Pipelines catalog=%s channel=%s",
-				target.name, config.Flags.CatalogSource, config.Flags.PipelineOperatorChannel))
+				target.name, pipeline.CatalogSource, pipeline.Channel))
 			clusterClients, err := clients.NewClientsWithContext(
 				target.config.Kubeconfig,
 				target.config.Cluster,
@@ -53,13 +56,12 @@ var _ = Describe("Multi-cluster PipelineRun execution: PIPELINES-42", Serial, La
 			Expect(controllerClient.List(specCtx, subscriptions)).To(Succeed(), "[%s] list subscriptions", target.name)
 			for _, sub := range subscriptions.Items {
 				if sub.Spec != nil && sub.Spec.Package == config.PipelineOperatorPackageName {
-					Expect(sub.Spec.CatalogSource).To(Equal(config.Flags.CatalogSource),
+					Expect(sub.Spec.CatalogSource).To(Equal(pipeline.CatalogSource),
 						"[%s] existing Pipelines subscription uses a different catalog; install the requested build first", target.name)
-					Expect(sub.Spec.Channel).To(Equal(config.Flags.PipelineOperatorChannel),
+					Expect(sub.Spec.Channel).To(Equal(pipeline.Channel),
 						"[%s] existing Pipelines subscription uses a different channel; install the requested build first", target.name)
 				}
 			}
-			prerequisites := append([]olmpkg.OperatorPrerequisite{olmpkg.PipelinePrerequisite()}, olmpkg.MulticlusterPrerequisites()...)
 			Expect((&olmpkg.ClusterBootstrap{Client: controllerClient}).EnsurePrerequisites(
 				specCtx, clusterClients.KubeClient.Kube.Discovery(), prerequisites)).To(Succeed(),
 				"failed to bootstrap %s", target.name)

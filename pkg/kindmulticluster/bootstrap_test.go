@@ -36,6 +36,16 @@ func TestBootstrapCleansOnlyOwnedClustersWhenProvisioningFails(t *testing.T) {
 			// Given command-boundary fakes, including an unrelated Kind cluster.
 			dir := t.TempDir()
 			artifacts := filepath.Join(dir, "public")
+			previous := filepath.Join(artifacts, "run.previous")
+			if err := os.MkdirAll(previous, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			for _, path := range []string{filepath.Join(previous, "events.txt"), filepath.Join(artifacts, "junit.xml")} {
+				if err := os.WriteFile(path, []byte("previous run"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			stepOutput := filepath.Join(dir, "github-output")
 			logPath := filepath.Join(dir, "calls")
 			manifestsPath := filepath.Join(dir, "schedulers.yaml")
 			for _, name := range []string{"kind", "docker", "curl", "go", "kubectl", "jq", "sha256sum"} {
@@ -51,7 +61,7 @@ func TestBootstrapCleansOnlyOwnedClustersWhenProvisioningFails(t *testing.T) {
 			defer cancel()
 			command := exec.CommandContext(ctx, tc.shell, script)
 			command.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
-				"CALLS="+logPath, "FAIL_AT="+stage, "ARTIFACTS_DIR="+artifacts, "MANIFESTS="+manifestsPath)
+				"CALLS="+logPath, "FAIL_AT="+stage, "ARTIFACTS_DIR="+artifacts, "MANIFESTS="+manifestsPath, "GITHUB_OUTPUT="+stepOutput)
 
 			// When downloading, compiling, or partially creating a cluster fails.
 			output, runErr := command.CombinedOutput()
@@ -134,7 +144,24 @@ func TestBootstrapCleansOnlyOwnedClustersWhenProvisioningFails(t *testing.T) {
 			if _, err := os.Stat(runDir); !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf("run directory survived cleanup: %s (%v)", runDir, err)
 			}
-			report, err := os.ReadFile(filepath.Join(artifacts, "junit.xml"))
+			outputData, err := os.ReadFile(stepOutput)
+			if err != nil {
+				t.Fatal(err)
+			}
+			artifactDir, ok := strings.CutPrefix(strings.TrimSpace(string(outputData)), "artifact_dir=")
+			root, err := filepath.EvalSymlinks(artifacts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !ok || filepath.Dir(artifactDir) != root || filepath.Base(artifactDir) == filepath.Base(previous) {
+				t.Fatalf("CI output must select only this invocation: %q", outputData)
+			}
+			for _, path := range []string{filepath.Join(previous, "events.txt"), filepath.Join(artifacts, "junit.xml")} {
+				if data, err := os.ReadFile(path); err != nil || string(data) != "previous run" {
+					t.Fatalf("existing artifact %q changed: %q (%v)", path, data, err)
+				}
+			}
+			report, err := os.ReadFile(filepath.Join(artifactDir, "junit.xml"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -157,12 +184,12 @@ func TestBootstrapCleansOnlyOwnedClustersWhenProvisioningFails(t *testing.T) {
 					if stage == "diagnostics" && strings.HasPrefix(name, "kind/") {
 						continue
 					}
-					if _, err := os.Stat(filepath.Join(artifacts, created, name)); err != nil {
+					if _, err := os.Stat(filepath.Join(artifactDir, created, name)); err != nil {
 						t.Fatalf("missing exported diagnostic %s: %v", name, err)
 					}
 				}
 			}
-			if err := filepath.WalkDir(artifacts, func(path string, entry os.DirEntry, err error) error {
+			if err := filepath.WalkDir(artifactDir, func(path string, entry os.DirEntry, err error) error {
 				if err != nil || entry.IsDir() {
 					return err
 				}
@@ -176,6 +203,35 @@ func TestBootstrapCleansOnlyOwnedClustersWhenProvisioningFails(t *testing.T) {
 				return nil
 			}); err != nil {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestWrapperExcludesKindOnlyFromRecursiveRuns(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ginkgo"), []byte("#!/bin/bash\nprintf '%s\\n' \"$@\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		skip bool
+	}{
+		{"default", nil, true},
+		{"custom recursive filter", []string{"multicluster", "--path=./tests/..."}, true},
+		{"explicit Kind", []string{"kind", "--path=./tests/kindmulticluster"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := append([]string{"../../scripts/run-tests.sh"}, tc.args...)
+			command := exec.CommandContext(t.Context(), "bash", args...)
+			command.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"), "ARTIFACTS_DIR="+dir)
+			output, err := command.CombinedOutput()
+			if err != nil {
+				t.Fatalf("wrapper failed: %v\n%s", err, output)
+			}
+			if skipped := strings.Contains(string(output), "\n--skip-package=kindmulticluster\n"); skipped != tc.skip {
+				t.Fatalf("Kind excluded = %t, want %t\n%s", skipped, tc.skip, output)
 			}
 		})
 	}
