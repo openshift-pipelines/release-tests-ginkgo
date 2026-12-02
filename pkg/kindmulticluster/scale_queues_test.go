@@ -62,18 +62,20 @@ func TestReadScaleQueueChecksActualAPIQuota(t *testing.T) {
 func TestEligibilityRequiresAcknowledgedGenerationAndStoppedReason(t *testing.T) {
 	for _, tc := range []struct {
 		name, policy, status, reason string
-		observed                     int64
+		generation, observed         int64
 		ready                        bool
 	}{
-		{"stale-stop", "Hold", "False", "Stopped", 1, false},
-		{"unrelated-inactive", "Hold", "False", "FlavorNotFound", 2, false},
-		{"acknowledged-stop", "Hold", "False", "Stopped", 2, true},
-		{"stale-enable", "None", "True", "Ready", 1, false},
-		{"acknowledged-enable", "None", "True", "Ready", 2, true},
+		{"stale-stop", "Hold", "False", "Stopped", 2, 1, false},
+		{"unrelated-inactive", "Hold", "False", "FlavorNotFound", 2, 2, false},
+		{"acknowledged-stop", "Hold", "False", "Stopped", 2, 2, true},
+		{"stale-enable", "None", "True", "Ready", 2, 1, false},
+		{"acknowledged-enable", "None", "True", "Ready", 2, 2, true},
+		{"unobserved-new-generation", "Hold", "False", "Stopped", 3, 2, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Given a controller observation of a queue generation.
 			queue := queueObject(int64(10))
+			queue.SetGeneration(tc.generation)
 			queue.Object["status"] = map[string]any{"conditions": []any{map[string]any{
 				"type": "Active", "status": tc.status, "reason": tc.reason, "observedGeneration": tc.observed,
 			}}}

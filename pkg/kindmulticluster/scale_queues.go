@@ -132,7 +132,7 @@ func queueAcknowledged(queue *unstructured.Unstructured, generation int64, polic
 		if err != nil {
 			return false, err
 		}
-		if observed < generation {
+		if observed < max(generation, queue.GetGeneration()) {
 			return false, nil
 		}
 		switch policy {
