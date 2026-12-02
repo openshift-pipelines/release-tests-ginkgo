@@ -49,16 +49,17 @@ jobs:
           echo "$(tr -d '\n' < kubectl.sha256)  kubectl" | sha256sum --check
           sudo install -m 0755 kubectl /usr/local/bin/kubectl
       - name: Real Kind admission smoke test
+        id: smoke
         timeout-minutes: 50
         run: |
           # Both Kind nodes share the runner kernel's inotify limits.
           sudo sysctl -w fs.inotify.max_user_instances=8192 fs.inotify.max_user_watches=524288
           bash scripts/kind-multicluster.sh
       - name: Upload non-secret diagnostics and JUnit
-        if: always()
+        if: always() && steps.smoke.outputs.artifact_dir != ''
         uses: actions/upload-artifact@v7
         with:
           name: kind-multicluster-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ env.ARTIFACTS_DIR }}
+          path: ${{ steps.smoke.outputs.artifact_dir }}
           if-no-files-found: warn
           retention-days: 7

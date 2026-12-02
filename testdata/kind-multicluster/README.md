@@ -88,20 +88,21 @@ failure code survives diagnostic and cleanup errors; cleanup failure fails an
 otherwise successful run. SIGKILL and host failure cannot run traps; inspect
 and explicitly delete any remaining owned clusters in that case.
 
-`ARTIFACTS_DIR` defaults to `artifacts/kind-multicluster`, outside the private
-directory. It contains Ginkgo `junit.xml` (or a bootstrap-failure fallback),
+`ARTIFACTS_DIR` defaults to `artifacts/kind-multicluster`. Each invocation
+prints the path of its own `run.*` directory under that root without removing
+earlier runs. That directory contains Ginkgo `junit.xml` (or a bootstrap-failure fallback),
 event identities/reasons, bounded controller logs, and sanitized Kind `.log`
 files from both clusters, on success and failure. Raw Kind exports remain
 private. Configs, JSON exports, Secrets, kubeconfigs, and tokens are not copied.
 Log filtering removes the worker token, JWTs, credential-bearing lines, and
 PEM private keys. Do not upload the private directory or broaden the workflow's
-artifact path to the workspace. Use an empty artifact directory for each run.
+artifact path to the workspace.
 
 `.github/workflows/kind-multicluster.yaml` runs unit checks before the driver.
 It supports PRs and pushes to `main` and `release-*`, plus manual dispatch.
 It needs only `contents: read`, downloads checksum-verified
-Kind and kubectl, has a bounded 50-minute smoke step, always uploads only the
-artifact directory, and cancels older runs for the same PR/ref.
+Kind and kubectl, has a bounded 50-minute smoke step, uploads only that
+invocation's artifacts even on failure, and cancels older runs for the same PR/ref.
 
 ## Checks without live clusters
 

@@ -9,10 +9,10 @@ if [[ ${1:-} == --help ]]; then
   exit 0
 fi
 [[ $# == 0 ]] || { printf 'Unexpected arguments\n' >&2; exit 2; }
-mkdir -p "${ARTIFACTS_DIR:-$ROOT/artifacts/kind-multicluster}"
-ARTIFACTS_DIR=$(cd "${ARTIFACTS_DIR:-$ROOT/artifacts/kind-multicluster}" && pwd -P)
-export ARTIFACTS_DIR
-rm -f "$ARTIFACTS_DIR/junit.xml"
+artifact_root=${ARTIFACTS_DIR:-$ROOT/artifacts/kind-multicluster}
+mkdir -p "$artifact_root"
+artifact_root=$(cd "$artifact_root" && pwd -P)
+ARTIFACTS_DIR=$(mktemp -d "$artifact_root/run.XXXXXXXX")
 RUN_DIR=$(mktemp -d "$ROOT/.kind-multicluster.XXXXXXXX")
 export KUBECONFIG="$RUN_DIR/unused.kubeconfig"
 CLUSTERS=()
@@ -44,6 +44,11 @@ source "$ROOT/scripts/kind-multicluster/diagnostics.sh"
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+printf 'Kind artifacts: %s\n' "$ARTIFACTS_DIR"
+if [[ -n ${GITHUB_OUTPUT:-} ]]; then
+  printf 'artifact_dir=%s\n' "$ARTIFACTS_DIR" >> "$GITHUB_OUTPUT"
+fi
 
 for tool in kind docker kubectl curl jq go; do
   command -v "$tool" >/dev/null || { printf 'Missing tool: %s\n' "$tool" >&2; exit 2; }

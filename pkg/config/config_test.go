@@ -1,12 +1,43 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestCatalogSourceDefaultsAndOverrides(t *testing.T) {
+	if want := os.Getenv("CONFIG_CATALOG_EXPECTED"); want != "" {
+		got := fmt.Sprintf("%s/%s", Flags.CatalogSource, Flags.CatalogSourceOr("custom-operators"))
+		if got != want {
+			t.Fatalf("install/workload catalog = %q, want %q", got, want)
+		}
+		return
+	}
+	for _, tc := range []struct{ name, env, cli, want string }{
+		{"defaults", "", "", "redhat-operators/custom-operators"},
+		{"explicit released catalog", "redhat-operators", "", "redhat-operators/redhat-operators"},
+		{"environment", "stage", "", "stage/stage"},
+		{"CLI overrides environment", "stage", "candidate", "candidate/candidate"},
+		{"CLI overrides fallback", "", "redhat-operators", "redhat-operators/redhat-operators"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CATALOG_SOURCE", tc.env)
+			t.Setenv("CONFIG_CATALOG_EXPECTED", tc.want)
+			args := []string{"-test.run=^TestCatalogSourceDefaultsAndOverrides$"}
+			if tc.cli != "" {
+				args = append(args, "-catalogsource="+tc.cli)
+			}
+			command := exec.CommandContext(t.Context(), os.Args[0], args...)
+			if output, err := command.CombinedOutput(); err != nil {
+				t.Fatalf("helper process failed: %v\n%s", err, output)
+			}
+		})
+	}
+}
 
 func TestKubeconfigDefaultIsEmpty(t *testing.T) {
 	if os.Getenv("CONFIG_EMPTY_KUBECONFIG_HELPER") == "1" {
