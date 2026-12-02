@@ -90,13 +90,11 @@ func (e *Environment) ExecuteRouting(ctx context.Context, route string) (string,
 	if err := validateRoutingAdmission(created, expected); err != nil {
 		return "", err
 	}
-	selected := 0
 	if err := observer.wait(ctx, func() bool {
-		index, done, err := observer.state.placement(expected.remote)
+		_, done, err := observer.state.placement(expected.remote)
 		if err != nil {
 			observer.err = err
 		}
-		selected = index
 		return done && observer.finished
 	}); err != nil {
 		return "", fmt.Errorf("CEL %s execution: %w", route, err)
@@ -108,8 +106,12 @@ func (e *Environment) ExecuteRouting(ctx context.Context, route string) (string,
 		return "", err
 	}
 	// finish has joined every producer after its ordered deletion fence.
-	if _, _, err := observer.state.placement(expected.remote); err != nil {
+	selected, done, err := observer.state.placement(expected.remote)
+	if err != nil {
 		return "", err
+	}
+	if !done {
+		return "", fmt.Errorf("%w: not all observed TaskRuns succeeded before teardown", errRoutingPlacement)
 	}
 	return e.clusters()[selected].Name, nil
 }

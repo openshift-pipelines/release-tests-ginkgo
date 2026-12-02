@@ -9,17 +9,19 @@ import (
 
 func TestExecuteRoutingValidatesDelayedTransientPlacementThroughFences(t *testing.T) {
 	for _, test := range []struct {
-		name      string
-		route     string
-		injection routingInjection
+		name       string
+		route      string
+		injection  routingInjection
+		incomplete bool
 	}{
-		{"remote hub TaskRun", "remote", routingInjection{0, "taskruns"}},
-		{"remote second spoke", "remote", routingInjection{2, "pipelineruns"}},
-		{"local spoke TaskRun", "local", routingInjection{1, "taskruns"}},
+		{"remote hub TaskRun", "remote", routingInjection{0, "taskruns"}, false},
+		{"remote second spoke", "remote", routingInjection{2, "pipelineruns"}, false},
+		{"local spoke TaskRun", "local", routingInjection{1, "taskruns"}, false},
+		{"remote unfinished TaskRun on selected spoke", "remote", routingInjection{1, "taskruns"}, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			// Given: expected success is delivered first. The selected watch's
-			// sentinel deletion is held while a transient wrong placement occurs.
+			// sentinel deletion is held while unexpected execution occurs.
 			h := newRoutingHarness(t, test.injection)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
@@ -44,6 +46,10 @@ func TestExecuteRoutingValidatesDelayedTransientPlacementThroughFences(t *testin
 				}
 			} else {
 				task := successfulRoutingTask()
+				if test.incomplete {
+					task.Name = "late-task"
+					task.Status.Conditions = nil
+				}
 				task.Labels = map[string]string{"tekton.dev/pipelineRun": h.run.Name}
 				if err := h.put(test.injection.cluster, task); err != nil {
 					t.Fatal(err)
