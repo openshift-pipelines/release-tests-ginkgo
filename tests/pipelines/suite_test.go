@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"slices"
 	"testing"
@@ -119,7 +120,8 @@ func requireNestedPipelineFeature(ctx context.Context) {
 }
 
 func setNestedAPIFields(ctx context.Context, level string) {
-	// The operator accepts an empty value or a resource list, not a boolean.
+	// An omitted key and the empty default both allow inline specs. Override
+	// any nonempty resource list for these cases, then restore it during cleanup.
 	setNestedFlags(ctx, map[string]interface{}{"enable-api-fields": level, "disable-inline-spec": pipelineconfig.DefaultDisableInlineSpec},
 		map[string]string{"enable-api-fields": level, "disable-inline-spec": pipelineconfig.DefaultDisableInlineSpec})
 }
@@ -137,7 +139,7 @@ func setNestedFlags(ctx context.Context, fields map[string]interface{}, expected
 	patch, err := json.Marshal(map[string]interface{}{"spec": map[string]interface{}{"pipeline": fields}})
 	Expect(err).NotTo(HaveOccurred())
 	_, err = sharedClients.TektonConfig().Patch(ctx, "config", types.MergePatchType, patch, metav1.PatchOptions{})
-	Expect(err).NotTo(HaveOccurred())
+	Expect(err).NotTo(HaveOccurred(), "patching TektonConfig for feature-flags in %s: %v", namespace, fields)
 	matches := func(cm *corev1.ConfigMap) bool {
 		return cm.Data["enable-api-fields"] == expected["enable-api-fields"] &&
 			cm.Data["disable-inline-spec"] == expected["disable-inline-spec"]
@@ -150,7 +152,8 @@ func setNestedFlags(ctx context.Context, fields map[string]interface{}, expected
 	for {
 		select {
 		case <-ctx.Done():
-			Fail("feature-flags did not reconcile: " + ctx.Err().Error())
+			Fail(fmt.Sprintf("feature-flags in %s did not reconcile to enable-api-fields=%q, disable-inline-spec=%q: %v",
+				namespace, expected["enable-api-fields"], expected["disable-inline-spec"], ctx.Err()))
 			return
 		case event, open := <-stream.ResultChan():
 			Expect(open).To(BeTrue(), "feature-flags watch closed before reconciliation")

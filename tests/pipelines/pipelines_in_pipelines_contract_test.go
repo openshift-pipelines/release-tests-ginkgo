@@ -19,6 +19,8 @@ import (
 	"github.com/openshift-pipelines/release-tests-ginkgo/pkg/pipelines"
 )
 
+const nestedInlineControlName = "pip-inline-control"
+
 var _ = Describe("Pipelines-in-Pipelines contracts: PIPELINES-49", Ordered, Serial, Label("e2e", "pipelines", "pipelines-in-pipelines", "admin"), func() {
 	BeforeAll(func(ctx SpecContext) { requireNestedPipelineFeature(ctx) })
 
@@ -55,12 +57,16 @@ var _ = Describe("Pipelines-in-Pipelines contracts: PIPELINES-49", Ordered, Seri
 				setNestedAPIFields(ctx, "beta")
 				bounded, cancel := context.WithTimeout(ctx, 10*time.Minute)
 				defer cancel()
-				data, err := os.ReadFile(config.Path("testdata/v1beta1/pipelinerun/pipelinerun-with-pipelinespec-and-taskspec.yaml"))
-				Expect(err).NotTo(HaveOccurred())
-				var ordinary v1.PipelineRun
-				Expect(yaml.Unmarshal(data, &ordinary)).To(Succeed())
-				ordinary.APIVersion = "tekton.dev/v1"
-				ordinary.Namespace = lastNamespace
+				ordinary := v1.PipelineRun{
+					ObjectMeta: metav1.ObjectMeta{Name: nestedInlineControlName, Namespace: lastNamespace},
+					Spec: v1.PipelineRunSpec{PipelineSpec: &v1.PipelineSpec{Tasks: []v1.PipelineTask{{
+						Name: "ordinary",
+						TaskSpec: &v1.EmbeddedTask{TaskSpec: v1.TaskSpec{Steps: []v1.Step{{
+							Name: "echo", Image: "registry.access.redhat.com/ubi9/ubi-minimal:latest",
+							Command: []string{"/bin/sh", "-c"}, Args: []string{"echo inline-control"},
+						}}}},
+					}}}},
+				}
 				options := metav1.ListOptions{FieldSelector: "metadata.name=" + ordinary.Name}
 				list, err := sharedClients.PipelineRunClient.List(bounded, options)
 				Expect(err).NotTo(HaveOccurred())
@@ -75,24 +81,23 @@ var _ = Describe("Pipelines-in-Pipelines contracts: PIPELINES-49", Ordered, Seri
 				if errors.Is(err, pipelines.ErrNestedWatchClosed) || apierrors.IsResourceExpired(err) {
 					control, err = pipelines.ResumeNestedPipelineRun(bounded, sharedClients.PipelineRunClient, ordinary.Name)
 				}
-				Expect(err).NotTo(HaveOccurred())
+				Expect(err).NotTo(HaveOccurred(), "waiting for ordinary inline control PipelineRun %s/%s", ordinary.Namespace, ordinary.Name)
 				expectNestedState(control, corev1.ConditionTrue)
-				request := ordinary.DeepCopy()
-				request.Name = "pip-parent"
-				request.Spec.Params = nil
-				request.Spec.PipelineSpec = &v1.PipelineSpec{Tasks: []v1.PipelineTask{{
-					Name: "child", PipelineRef: &v1.PipelineRef{Name: "pip-child"},
-				}}}
+				child := v1.PipelineTask{Name: "child", PipelineRef: &v1.PipelineRef{Name: "pip-child"}}
 				if tc.field == "pipelineSpec" {
-					request.Spec.PipelineSpec.Tasks[0].PipelineRef = nil
-					request.Spec.PipelineSpec.Tasks[0].PipelineSpec = ordinary.Spec.PipelineSpec.DeepCopy()
+					child.PipelineRef = nil
+					child.PipelineSpec = ordinary.Spec.PipelineSpec.DeepCopy()
+				}
+				request := &v1.PipelineRun{
+					ObjectMeta: metav1.ObjectMeta{Name: "pip-parent", Namespace: lastNamespace},
+					Spec:       v1.PipelineRunSpec{PipelineSpec: &v1.PipelineSpec{Tasks: []v1.PipelineTask{child}}},
 				}
 
 				// When a nested field is submitted on the same build.
 				_, err = sharedClients.PipelineRunClient.Create(bounded, request, metav1.CreateOptions{})
 
 				// Then the feature-gate contract, not a general API failure, rejects it.
-				Expect(apierrors.IsBadRequest(err)).To(BeTrue(), "expected webhook BadRequest, got %v", err)
+				Expect(apierrors.IsBadRequest(err)).To(BeTrue(), "expected webhook BadRequest for %s under beta fields; ordinary inline control succeeded, got %v", tc.field, err)
 				Expect(err.Error()).To(ContainSubstring("spec.pipelineSpec.tasks[0]"))
 				Expect(err.Error()).To(ContainSubstring(tc.field + ` requires "enable-api-fields" feature gate to be "alpha" but it is "beta"`))
 			})

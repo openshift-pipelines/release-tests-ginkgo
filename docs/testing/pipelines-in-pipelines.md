@@ -64,9 +64,12 @@ images or prove downstream release support.
   Running within the two-minute startup deadline, and child/TaskRun defaults
   must allow it to outlive the parent deadline. These cases watch API events;
   they do not use sleeps to coordinate the test.
-* Cleanup explicitly stops the owned TaskRuns and observes their Pods reaching
-  terminal state or deletion. It does not rely on the unsupported parent
-  cascade. Failed per-case namespaces and diagnostic resources are preserved.
+* Cleanup starts from the fixture roots in the isolated test namespace. It
+  requests immediate cancellation of each owned PipelineRun and waits for it
+  to stop scheduling before draining TaskRuns and observing their Pods. A
+  `PipelineRunCouldntCancel` acknowledgement means the producer stopped
+  scheduling, not that its descendants stopped. Cleanup follows their controller
+  owner UIDs separately and does not delete failed namespaces or diagnostics.
 
 Relevant upstream source:
 
@@ -83,6 +86,19 @@ Use a dedicated cluster. Besides the requirements in the root README, these
 tests temporarily change alpha/inline-spec flags. Resolver policy cases also
 change the allowed/blocked namespaces and replace resolver Pods before restoring
 the original configuration. Other resolution requests can be affected.
+
+`spec.pipeline.disable-inline-spec` is optional in TektonConfig. An omitted
+value or the empty string leaves inline specs enabled; only a comma-separated
+list of resource kinds disables them. `false` is not a valid value. The tests
+temporarily clear the list so TC02/TC03 test `enable-api-fields=beta`, not the
+inline-spec restriction, and restore the original value afterward.
+
+TC02 and TC03 first require an ordinary inline PipelineRun to succeed using
+the same UBI minimal image as the lifecycle fixture. They do not require an
+`openshift/golang` ImageStream. If a live case fails, retain the exact assertion
+and the namespace's PipelineRun, TaskRun and Pod status and events. This
+distinguishes flag reconciliation, ordinary control admission/execution and
+nested field rejection.
 
 Run the nested scenarios:
 
@@ -116,6 +132,15 @@ both the failure marker and the stopped resources. The internal probe is not a
 separate normal-suite case. A sentinel also verifies that the child process
 does not remove its parent's repository scratch files. After successful verification the outer test deletes
 its probe namespace; a failed verification preserves it.
+
+For a focused live check of the flag cases and the cleanup hooks:
+
+```bash
+go run github.com/onsi/ginkgo/v2/ginkgo run \
+  --focus='PIPELINES-(49-TC0[23]|50-TC0[12]|51-TC01)' --timeout=60m \
+  --junit-report=pipelines-in-pipelines-focused.xml ./tests/pipelines/ -- \
+  --context=my-context
+```
 
 Local checks without a cluster:
 

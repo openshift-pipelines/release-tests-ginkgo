@@ -56,12 +56,9 @@ func awaitNestedRunningPod(ctx context.Context, stream watch.Interface) *corev1.
 }
 
 func stopNestedWorkload(ctx context.Context) {
-	runs, err := sharedClients.PipelineRunClient.List(ctx, metav1.ListOptions{})
+	// These are the only run names submitted by the auto-namespaced specs.
+	owners, err := pipelines.QuiesceNestedPipelineRuns(ctx, sharedClients.PipelineRunClient, []string{"pip-parent", nestedInlineControlName})
 	Expect(err).NotTo(HaveOccurred())
-	owners := make([]types.UID, len(runs.Items))
-	for i, run := range runs.Items {
-		owners[i] = run.UID
-	}
 	tasks, err := pipelines.CancelNestedTaskRuns(ctx, sharedClients.TaskRunClient, owners)
 	Expect(err).NotTo(HaveOccurred())
 	Expect(pipelines.WaitNestedPodsStopped(ctx, sharedClients.KubeClient.Kube.CoreV1().Pods(lastNamespace), tasks)).To(Succeed())

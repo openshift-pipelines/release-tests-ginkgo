@@ -21,8 +21,57 @@ import (
 	"knative.dev/pkg/apis"
 )
 
+func TestQuiesceNestedPipelineRunsStopsLateOwnedProducers(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	root := &v1.PipelineRun{ObjectMeta: metav1.ObjectMeta{Name: "root", Namespace: "test", UID: "root-uid"}}
+	child := &v1.PipelineRun{ObjectMeta: metav1.ObjectMeta{Name: "child", Namespace: "test", UID: "child-uid",
+		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(root, v1.SchemeGroupVersion.WithKind("PipelineRun"))}}}
+	foreign := root.DeepCopy()
+	foreign.Name, foreign.UID = "foreign", "foreign-uid"
+	client := fake.NewSimpleClientset(root, foreign)
+	runs := client.TektonV1().PipelineRuns("test")
+	gvr := v1.SchemeGroupVersion.WithResource("pipelineruns")
+	client.PrependReactor("patch", "pipelineruns", func(action ktesting.Action) (bool, runtime.Object, error) {
+		name := action.(ktesting.PatchAction).GetName()
+		current, err := client.Tracker().Get(gvr, "test", name)
+		if err != nil {
+			return true, nil, err
+		}
+		run := current.(*v1.PipelineRun)
+		var request v1.PipelineRun
+		if err := json.Unmarshal(action.(ktesting.PatchAction).GetPatch(), &request); err != nil {
+			return true, nil, err
+		}
+		if request.UID != run.UID || request.Spec.Status != v1.PipelineRunSpecStatusCancelled {
+			t.Fatalf("invalid cancellation patch for %q: %+v", name, request)
+		}
+		run.Spec.Status = request.Spec.Status
+		if name == root.Name {
+			if err := client.Tracker().Add(child); err != nil {
+				return true, nil, err
+			}
+			run.Status.MarkRunning(v1.PipelineRunReasonCouldntCancel.String(), "unknown kind PipelineRun")
+		} else {
+			run.Status.MarkFailed(v1.PipelineRunReasonCancelled.String(), "canceled")
+		}
+		return true, run, client.Tracker().Update(gvr, run, "test")
+	})
+
+	owned, err := QuiesceNestedPipelineRuns(ctx, runs, []string{root.Name})
+	if err != nil || len(owned) != 2 || !slices.Contains(owned, root.UID) || !slices.Contains(owned, child.UID) {
+		t.Fatalf("owned producers=%v error=%v", owned, err)
+	}
+	for _, initial := range []*v1.PipelineRun{root, child, foreign} {
+		got, err := runs.Get(ctx, initial.Name, metav1.GetOptions{})
+		if err != nil || got.IsCancelled() != (initial.Name != foreign.Name) {
+			t.Fatalf("producer %q: run=%v error=%v", initial.Name, got, err)
+		}
+	}
+}
+
 func TestCancelNestedTaskRunsPreservesDiagnosticsAndForeignRuns(t *testing.T) {
-	for _, scenario := range []string{"stopped", "completed-before-patch", "missing-before-patch", "replaced-before-patch", "closed", "forbidden", "canceled"} {
+	for _, scenario := range []string{"stopped", "late", "completed-before-patch", "missing-before-patch", "replaced-before-patch", "closed", "forbidden", "canceled"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
@@ -32,6 +81,8 @@ func TestCancelNestedTaskRunsPreservesDiagnosticsAndForeignRuns(t *testing.T) {
 			foreign := leaf.DeepCopy()
 			foreign.Name, foreign.UID = "foreign", "foreign-uid"
 			foreign.OwnerReferences[0].UID = "other-parent-uid"
+			late := leaf.DeepCopy()
+			late.Name, late.UID = "late", "late-uid"
 			client := fake.NewSimpleClientset(leaf, foreign)
 			stream := watch.NewRaceFreeFake()
 			subscribed, patched := false, false
@@ -40,7 +91,12 @@ func TestCancelNestedTaskRunsPreservesDiagnosticsAndForeignRuns(t *testing.T) {
 				return true, stream, nil
 			})
 			client.PrependReactor("patch", "taskruns", func(action ktesting.Action) (bool, runtime.Object, error) {
-				if !subscribed || action.(ktesting.PatchAction).GetName() != leaf.Name {
+				name := action.(ktesting.PatchAction).GetName()
+				target := leaf
+				if scenario == "late" && name == late.Name {
+					target = late
+				}
+				if !subscribed || name != target.Name {
 					t.Fatal("cleanup must subscribe before canceling only the owned TaskRun")
 				}
 				var request v1.TaskRun
@@ -50,7 +106,7 @@ func TestCancelNestedTaskRunsPreservesDiagnosticsAndForeignRuns(t *testing.T) {
 				if request.Spec.Status != v1.TaskRunSpecStatusCancelled {
 					t.Fatalf("cleanup status=%q", request.Spec.Status)
 				}
-				if request.UID != leaf.UID {
+				if request.UID != target.UID {
 					t.Fatalf("cleanup must bind cancellation to the observed UID, got %q", request.UID)
 				}
 				patched = true
@@ -61,7 +117,7 @@ func TestCancelNestedTaskRunsPreservesDiagnosticsAndForeignRuns(t *testing.T) {
 					stream.Stop()
 					return true, nil, apierrors.NewNotFound(v1.Resource("taskruns"), leaf.Name)
 				}
-				done := leaf.DeepCopy()
+				done := target.DeepCopy()
 				done.Spec.Status = request.Spec.Status
 				done.Status.SetConditions([]apis.Condition{{Type: apis.ConditionSucceeded, Status: corev1.ConditionFalse}})
 				if scenario == "completed-before-patch" {
@@ -80,6 +136,14 @@ func TestCancelNestedTaskRunsPreservesDiagnosticsAndForeignRuns(t *testing.T) {
 					return true, nil, apierrors.NewBadRequest("TaskRun UID changed")
 				}
 				switch scenario {
+				case "late":
+					if name == leaf.Name {
+						if err := client.Tracker().Add(late); err != nil {
+							t.Fatal(err)
+						}
+						stream.Add(late)
+					}
+					stream.Modify(done)
 				case "stopped":
 					stream.Modify(done)
 				case "closed":
@@ -93,7 +157,7 @@ func TestCancelNestedTaskRunsPreservesDiagnosticsAndForeignRuns(t *testing.T) {
 			})
 
 			uids, err := CancelNestedTaskRuns(ctx, client.TektonV1().TaskRuns("test"), []types.UID{parent.UID})
-			if scenario == "stopped" || scenario == "completed-before-patch" || scenario == "missing-before-patch" {
+			if scenario == "stopped" || scenario == "late" || scenario == "completed-before-patch" || scenario == "missing-before-patch" {
 				if err != nil || !patched || !slices.Contains(uids, leaf.UID) || slices.Contains(uids, foreign.UID) {
 					t.Fatalf("uids=%v patched=%v error=%v", uids, patched, err)
 				}
@@ -113,6 +177,12 @@ func TestCancelNestedTaskRunsPreservesDiagnosticsAndForeignRuns(t *testing.T) {
 				if err != nil || untouched.Spec.Status != "" {
 					t.Fatalf("foreign resource=%v error=%v", untouched, err)
 				}
+				if scenario == "late" {
+					retained, err := client.TektonV1().TaskRuns("test").Get(ctx, late.Name, metav1.GetOptions{})
+					if err != nil || retained.Spec.Status != expectedStatus || !slices.Contains(uids, late.UID) {
+						t.Fatalf("late TaskRun was not drained: uids=%v task=%v error=%v", uids, retained, err)
+					}
+				}
 			} else if err == nil || errors.Is(err, context.DeadlineExceeded) {
 				t.Fatalf("cleanup must report %s without waiting for its deadline: %v", scenario, err)
 			}
@@ -127,7 +197,7 @@ func TestCancelNestedTaskRunsPreservesDiagnosticsAndForeignRuns(t *testing.T) {
 }
 
 func TestWaitNestedPodsStopped(t *testing.T) {
-	for _, scenario := range []string{"succeeded", "failed", "deleted", "already-stopped", "closed", "forbidden", "canceled"} {
+	for _, scenario := range []string{"succeeded", "failed", "deleted", "late", "already-stopped", "closed", "forbidden", "canceled"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
@@ -154,6 +224,18 @@ func TestWaitNestedPodsStopped(t *testing.T) {
 					stream.Modify(done)
 				case "deleted":
 					stream.Delete(pod)
+				case "late":
+					late := pod.DeepCopy()
+					late.Name, late.UID = "late", "late-pod-uid"
+					if err := client.Tracker().Add(late); err != nil {
+						t.Fatal(err)
+					}
+					stream.Add(late)
+					done.Status.Phase = corev1.PodSucceeded
+					stream.Modify(done)
+					// The late Pod is still active when observation is interrupted.
+					// Returning success would leave it running.
+					stream.Stop()
 				case "closed":
 					stream.Stop()
 				case "forbidden":
