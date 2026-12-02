@@ -2,6 +2,7 @@ package tektonkueue
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -143,7 +144,7 @@ func (s *ArmedExecution) cleanup(ctx context.Context) error {
 	if err := w.bind(run); err != nil {
 		return err
 	}
-	return w.wait(ctx, func() (bool, error) {
+	err = w.wait(ctx, func() (bool, error) {
 		hub := w.retained[e.Hub.Name]
 		if hub == nil || hub.run == nil || !hub.run.deleted {
 			return false, nil
@@ -155,4 +156,10 @@ func (s *ArmedExecution) cleanup(ctx context.Context) error {
 		}
 		return s.workerCleanup(ctx)
 	})
+	if w.discontinuity != nil && errors.Is(err, w.discontinuity) {
+		// The history can also break while waiting after the guarded delete.
+		// Namespace cleanup still owns any remaining test resources.
+		return nil
+	}
+	return err
 }

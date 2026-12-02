@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/watch"
 	k8stesting "k8s.io/client-go/testing"
 )
@@ -122,5 +123,29 @@ func TestCleanupContinuesAfterExecutionHistoryFailure(t *testing.T) {
 				t.Fatal("execution history failure blocked remaining cleanup")
 			}
 		})
+	}
+}
+
+func TestCleanupContinuesWhenHistoryClosesDuringHubDeletion(t *testing.T) {
+	f := executionEnvironment(t)
+	stream := watch.NewRaceFreeFake()
+	f.dynamic["hub"].PrependWatchReactor("pods", func(k8stesting.Action) (bool, watch.Interface, error) {
+		return true, stream, nil
+	})
+	continued := false
+	f.environment.addCleanup(func(context.Context) error {
+		continued = true
+		return nil
+	})
+	armed := armFixture(t, f, proxyWire(t, func(w http.ResponseWriter, r *http.Request) { proxyJSON(t, w, r) }))
+	f.start()
+	armed.root = f.run.DeepCopy()
+	f.tekton["hub"].PrependReactor("delete", "pipelineruns", func(k8stesting.Action) (bool, runtime.Object, error) {
+		stream.Stop()
+		return false, nil, nil
+	})
+
+	if err := f.environment.Cleanup(t.Context()); err != nil || !continued {
+		t.Fatalf("cleanup = %v; remaining cleanup ran = %t", err, continued)
 	}
 }
