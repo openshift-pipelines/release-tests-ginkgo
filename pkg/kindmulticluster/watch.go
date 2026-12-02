@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	pipelinev1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -37,7 +38,7 @@ func observe(ctx context.Context, resource dynamic.ResourceInterface, accept fun
 		case watch.Deleted, watch.Bookmark:
 			return false, nil
 		case watch.Error:
-			return false, fmt.Errorf("API watch error: %v", event.Object)
+			return false, fmt.Errorf("API watch error: %w", apierrors.FromObject(event.Object))
 		default:
 			return false, fmt.Errorf("unknown watch event %q", event.Type)
 		}
@@ -63,7 +64,9 @@ func completed(ctx context.Context, events watch.Interface) (*pipelinev1.Pipelin
 			}
 			switch event.Type {
 			case watch.Added, watch.Modified:
-			case watch.Error, watch.Deleted:
+			case watch.Error:
+				return nil, fmt.Errorf("completion watch failed before success: %w", apierrors.FromObject(event.Object))
+			case watch.Deleted:
 				return nil, fmt.Errorf("completion watch received %s before success", event.Type)
 			case watch.Bookmark:
 				continue

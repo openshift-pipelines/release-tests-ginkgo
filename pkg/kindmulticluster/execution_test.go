@@ -12,6 +12,8 @@ import (
 
 	pipelinev1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/watch"
 	"knative.dev/pkg/apis"
 	duckv1 "knative.dev/pkg/apis/duck/v1"
@@ -63,6 +65,17 @@ func TestCompletedRejectsDeletionBeforeSuccess(t *testing.T) {
 	// Then deletion is not mistaken for successful execution.
 	if err == nil {
 		t.Fatal("deleted workload accepted as success")
+	}
+}
+
+func TestCompletedReportsExpiredWatch(t *testing.T) {
+	events := watch.NewRaceFreeFake()
+	defer events.Stop()
+	events.Error(&metav1.Status{Reason: metav1.StatusReasonExpired, Code: 410, Message: "resource version expired"})
+
+	_, err := completed(t.Context(), events)
+	if !apierrors.IsResourceExpired(err) || !strings.Contains(err.Error(), "resource version expired") {
+		t.Fatalf("completed() = %v, want the original expired watch status", err)
 	}
 }
 
