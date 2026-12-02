@@ -103,7 +103,7 @@ func TestAssertReadyRejectsProxyFailures(t *testing.T) {
 }
 
 func TestAssertReadyRejectsIncompleteDeploymentRollouts(t *testing.T) {
-	for _, scenario := range []string{"scaled to zero", "old replicas", "unavailable condition", "unrelated labels"} {
+	for _, scenario := range []string{"scaled to zero", "old replicas", "old replica still serving", "unavailable condition", "unrelated labels"} {
 		t.Run(scenario, func(t *testing.T) {
 			// Given a Deployment that cannot prove the component is available.
 			environment := readyEnvironment(t, func(name string, fixture *readinessFixture) {
@@ -116,6 +116,8 @@ func TestAssertReadyRejectsIncompleteDeploymentRollouts(t *testing.T) {
 					deployment.Object["spec"].(map[string]any)["replicas"] = int64(0)
 				case "old replicas":
 					deployment.Object["status"].(map[string]any)["updatedReplicas"] = int64(0)
+				case "old replica still serving":
+					deployment.Object["status"].(map[string]any)["replicas"] = int64(2)
 				case "unavailable condition":
 					conditions := deployment.Object["status"].(map[string]any)["conditions"].([]any)
 					conditions[0].(map[string]any)["status"] = "False"

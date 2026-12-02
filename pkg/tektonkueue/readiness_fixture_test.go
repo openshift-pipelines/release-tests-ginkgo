@@ -157,7 +157,7 @@ func readyClusterFixture(t *testing.T, name string) *readinessFixture {
 			ObjectMeta: metav1.ObjectMeta{Name: component.name, Namespace: "openshift-pipelines", Generation: 2,
 				Labels: map[string]string{operatorv1alpha1.LabelOperandName: component.name}},
 			Spec: appsv1.DeploymentSpec{Replicas: ptr(int32(1)), Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": component.name}}},
-			Status: appsv1.DeploymentStatus{ObservedGeneration: 2, UpdatedReplicas: 1, AvailableReplicas: 1,
+			Status: appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1,
 				Conditions: []appsv1.DeploymentCondition{{Type: appsv1.DeploymentAvailable, Status: corev1.ConditionTrue}}},
 		}
 		value, err := runtime.DefaultUnstructuredConverter.ToUnstructured(deployment)

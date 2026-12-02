@@ -45,10 +45,11 @@ func componentDeploymentsReady(ctx context.Context, cluster Cluster, component *
 			}
 		}
 		if deployment.DeletionTimestamp != nil || desired == 0 || deployment.Status.ObservedGeneration < deployment.Generation ||
-			deployment.Status.UpdatedReplicas != desired || deployment.Status.AvailableReplicas < desired || !available {
-			return fmt.Errorf("deployment %s/%s is stale or unavailable: generation=%d observed=%d desired=%d updated=%d available=%d",
+			deployment.Status.UpdatedReplicas != desired || deployment.Status.Replicas != desired ||
+			deployment.Status.AvailableReplicas != desired || !available {
+			return fmt.Errorf("deployment %s/%s is stale or unavailable: generation=%d observed=%d desired=%d total=%d updated=%d available=%d",
 				namespace, deployment.Name, deployment.Generation, deployment.Status.ObservedGeneration,
-				desired, deployment.Status.UpdatedReplicas, deployment.Status.AvailableReplicas)
+				desired, deployment.Status.Replicas, deployment.Status.UpdatedReplicas, deployment.Status.AvailableReplicas)
 		}
 	}
 	return nil
