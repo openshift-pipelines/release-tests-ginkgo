@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"sort"
 
 	packeys "github.com/openshift-pipelines/pipelines-as-code/pkg/apis/pipelinesascode/keys"
 	pipelinev1 "github.com/tektoncd/pipeline/pkg/apis/pipeline/v1"
@@ -226,33 +225,24 @@ func (s *ArmedExecution) pacReady(run *pipelinev1.PipelineRun, spoke Cluster) (b
 }
 
 func comparePACSecrets(source, copy *corev1.Secret) error {
-	name := source.Name
 	if source.Type != copy.Type {
-		return fmt.Errorf("secret %s type mismatch", name)
+		return fmt.Errorf("PAC Secret type mismatch")
 	}
 	for _, key := range []string{".gitconfig", ".git-credentials", "git-provider-token"} {
 		if len(source.Data[key]) == 0 {
-			return fmt.Errorf("secret %s has an empty required key %s", name, key)
+			return fmt.Errorf("PAC Secret has an empty required key %s", key)
 		}
 	}
-	keys := make([]string, 0, len(source.Data)+len(copy.Data))
-	for key := range source.Data {
-		keys = append(keys, key)
+	if len(source.Data) != len(copy.Data) {
+		return fmt.Errorf("PAC Secret key-set mismatch")
 	}
-	for key := range copy.Data {
-		if _, found := source.Data[key]; !found {
-			keys = append(keys, key)
+	for key, value := range source.Data {
+		copied, found := copy.Data[key]
+		if !found {
+			return fmt.Errorf("PAC Secret key-set mismatch")
 		}
-	}
-	sort.Strings(keys)
-	for _, key := range keys {
-		a, sourceHas := source.Data[key]
-		b, copyHas := copy.Data[key]
-		if !sourceHas || !copyHas {
-			return fmt.Errorf("secret %s key-set mismatch at %s", name, key)
-		}
-		if !bytes.Equal(a, b) {
-			return fmt.Errorf("secret %s payload mismatch at key %s", name, key)
+		if !bytes.Equal(value, copied) {
+			return fmt.Errorf("PAC Secret payload mismatch")
 		}
 	}
 	return nil

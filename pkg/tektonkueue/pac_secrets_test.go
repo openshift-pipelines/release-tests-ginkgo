@@ -136,12 +136,13 @@ func TestPACSecretBaselinePredatesTriggerAndRetainsNoPayload(t *testing.T) {
 	}
 }
 
-func TestPACComparisonChecksCompleteKeySetAndNeverFormatsValues(t *testing.T) {
+func TestPACComparisonRedactsUntrustedKeysAndValues(t *testing.T) {
 	source, copy := generatedPACSecret("hub"), generatedPACSecret("spoke-1")
-	copy.Data["unexpected"] = []byte(payloadSentinel)
+	const untrustedKey = "untrusted-fixture-key"
+	copy.Data[untrustedKey] = []byte(payloadSentinel)
 	if err := comparePACSecrets(source, copy); err == nil {
 		t.Fatal("extra Secret key was ignored")
-	} else if strings.Contains(err.Error(), payloadSentinel) {
-		t.Fatal("Secret value leaked")
+	} else if strings.Contains(err.Error(), payloadSentinel) || strings.Contains(err.Error(), untrustedKey) {
+		t.Fatal("Secret key or value appeared in diagnostic")
 	}
 }
