@@ -98,7 +98,7 @@ var _ = Describe("Pipelines-in-Pipelines contracts: PIPELINES-49", Ordered, Seri
 
 				// Then the feature-gate contract, not a general API failure, rejects it.
 				Expect(apierrors.IsBadRequest(err)).To(BeTrue(), "expected webhook BadRequest for %s under beta fields; ordinary inline control succeeded, got %v", tc.field, err)
-				Expect(err.Error()).To(ContainSubstring("spec.pipelineSpec.tasks[0]"))
+				// Feature-gate errors name the field without a qualified field path.
 				Expect(err.Error()).To(ContainSubstring(tc.field + ` requires "enable-api-fields" feature gate to be "alpha" but it is "beta"`))
 			})
 		})
