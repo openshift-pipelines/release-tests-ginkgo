@@ -19,7 +19,7 @@ var _ = Describe("Pipelines As Code GitLab tests: PIPELINES-30", func() {
 
 	// =========================================================================
 	// =========================================================================
-	Describe("Configure PAC with push and pull_request events: PIPELINES-30-TC01", Ordered, ContinueOnFailure, Label("pac", "sanity", "e2e"), func() {
+	Describe("Configure PAC with push and pull_request events: PIPELINES-30-TC01", Ordered, ContinueOnFailure, Label("pac", "sanity", "e2e", "reuse-namespace-on-retry"), func() {
 		var (
 			gitlabClient *gitlab.Client
 			project      *gitlab.Project
@@ -30,6 +30,8 @@ var _ = Describe("Pipelines As Code GitLab tests: PIPELINES-30", func() {
 		)
 
 		BeforeAll(func() {
+			requireGitLabEnv()
+
 			namespace = store.Namespace()
 			lastNamespace = namespace
 
@@ -91,7 +93,7 @@ var _ = Describe("Pipelines As Code GitLab tests: PIPELINES-30", func() {
 
 	// =========================================================================
 	// =========================================================================
-	Describe("Configure PAC with on-label annotation: PIPELINES-30-TC02", Ordered, ContinueOnFailure, Label("pac", "e2e"), func() {
+	Describe("Configure PAC with on-label annotation: PIPELINES-30-TC02", Ordered, ContinueOnFailure, Label("pac", "e2e", "reuse-namespace-on-retry"), func() {
 		var (
 			gitlabClient *gitlab.Client
 			project      *gitlab.Project
@@ -102,6 +104,8 @@ var _ = Describe("Pipelines As Code GitLab tests: PIPELINES-30", func() {
 		)
 
 		BeforeAll(func() {
+			requireGitLabEnv()
+
 			namespace = store.Namespace()
 			lastNamespace = namespace
 
@@ -167,7 +171,7 @@ var _ = Describe("Pipelines As Code GitLab tests: PIPELINES-30", func() {
 
 	// =========================================================================
 	// =========================================================================
-	Describe("Configure PAC with on-comment annotation: PIPELINES-30-TC03", Ordered, ContinueOnFailure, Label("pac", "e2e"), func() {
+	Describe("Configure PAC with on-comment annotation: PIPELINES-30-TC03", Ordered, ContinueOnFailure, Label("pac", "e2e", "reuse-namespace-on-retry"), func() {
 		var (
 			gitlabClient *gitlab.Client
 			project      *gitlab.Project
@@ -178,6 +182,8 @@ var _ = Describe("Pipelines As Code GitLab tests: PIPELINES-30", func() {
 		)
 
 		BeforeAll(func() {
+			requireGitLabEnv()
+
 			namespace = store.Namespace()
 			lastNamespace = namespace
 
@@ -249,7 +255,7 @@ var _ = Describe("Pipelines As Code GitLab tests: PIPELINES-30", func() {
 
 	// =========================================================================
 	// =========================================================================
-	Describe("Configure PAC with GitOps tag commands: PIPELINES-30-TC04", Ordered, ContinueOnFailure, Label("pac", "e2e"), func() {
+	Describe("Configure PAC with GitOps tag commands: PIPELINES-30-TC04", Ordered, ContinueOnFailure, Label("pac", "e2e", "reuse-namespace-on-retry"), func() {
 		var (
 			gitlabClient *gitlab.Client
 			project      *gitlab.Project
@@ -261,6 +267,8 @@ var _ = Describe("Pipelines As Code GitLab tests: PIPELINES-30", func() {
 		const tagName = "v1.0.0"
 
 		BeforeAll(func() {
+			requireGitLabEnv()
+
 			namespace = store.Namespace()
 			lastNamespace = namespace
 
@@ -375,6 +383,20 @@ var _ = Describe("Pipelines As Code GitLab tests: PIPELINES-30", func() {
 		It("should add GitOps comment /retest tag:v1.0.0 on tag v1.0.0", func() {
 			err := pac.AddCommitCommentOnTag(projectID, "/retest tag:"+tagName, tagName)
 			Expect(err).NotTo(HaveOccurred())
+		})
+
+		It("should have 4 pipelineruns within 60 seconds", func() {
+			// Gate on the /retest PipelineRun existing before validating the
+			// latest one. Without this, GetLatestPipelinerun can return the
+			// previous /test PipelineRun that step "/cancel ..." just cancelled,
+			// and the success validation fails on a cancelled run.
+			Eventually(func() int {
+				prlist, err := sharedClients.PipelineRunClient.List(sharedClients.Ctx, metav1.ListOptions{})
+				if err != nil {
+					return -1
+				}
+				return len(prlist.Items)
+			}).WithTimeout(60 * time.Second).WithPolling(5 * time.Second).Should(Equal(4))
 		})
 
 		It("should validate push PipelineRun succeeds", func() {
