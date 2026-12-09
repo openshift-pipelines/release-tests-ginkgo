@@ -33,17 +33,34 @@ func requireEnv(provider string, vars ...string) {
 	}
 }
 
-// requireGitLabEnv checks the variables the GitLab PAC setup reads
-// (pkg/pac/pac.go: InitGitLabClient and SetupGitLabProject).
+// requireGitLabEnv gates the GitLab PAC specs. Both the broad "pac" label and the
+// provider-specific "pac-gitlab" label select these specs, so a run configured for
+// only the other provider must skip here rather than fail. GITLAB_TOKEN is the
+// provider gate: when it is unset the GitLab provider is treated as not configured
+// and the spec is skipped; when it is set the remaining variables the GitLab setup
+// reads (pkg/pac/pac.go: InitGitLabClient and SetupGitLabProject) are mandatory and
+// a partial configuration fails loudly.
 func requireGitLabEnv() {
-	requireEnv("GitLab", "GITLAB_TOKEN", "GITLAB_WEBHOOK_TOKEN", "GITLAB_GROUP_NAMESPACE", "GITLAB_PROJECT_ID")
+	if os.Getenv("GITLAB_TOKEN") == "" {
+		reason := "GITLAB_TOKEN not set - skipping GitLab PAC tests"
+		GinkgoWriter.Printf("SKIP reason: %s\n", reason)
+		Skip(reason)
+	}
+	requireEnv("GitLab", "GITLAB_WEBHOOK_TOKEN", "GITLAB_GROUP_NAMESPACE", "GITLAB_PROJECT_ID")
 }
 
-// requireGitHubEnv checks the variables the GitHub PAC setup reads
-// (pkg/pac/pac-github.go: InitGitHubClient and SetupGitHubProject).
-// PAC_GITHUB_WEBHOOK_TOKEN is optional (a random secret is generated when unset).
+// requireGitHubEnv gates the GitHub PAC specs. Both the broad "pac" label and the
+// provider-specific "pac-github" label select these specs, so a run configured for
+// only the other provider must skip here rather than fail. PAC_GITHUB_TOKEN is the
+// only mandatory variable: PAC_GITHUB_ORG is optional (SetupGitHubProject creates
+// the repository under the authenticated user when it is unset, see
+// pkg/pac/pac-github.go) and PAC_GITHUB_WEBHOOK_TOKEN is generated when unset.
 func requireGitHubEnv() {
-	requireEnv("GitHub", "PAC_GITHUB_TOKEN", "PAC_GITHUB_ORG")
+	if os.Getenv("PAC_GITHUB_TOKEN") == "" {
+		reason := "PAC_GITHUB_TOKEN not set - skipping GitHub PAC tests"
+		GinkgoWriter.Printf("SKIP reason: %s\n", reason)
+		Skip(reason)
+	}
 }
 
 var sharedClients *clients.Clients

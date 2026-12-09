@@ -19,7 +19,7 @@ var _ = Describe("Pipelines As Code GitLab tests: PIPELINES-30", func() {
 
 	// =========================================================================
 	// =========================================================================
-	Describe("Configure PAC with push and pull_request events: PIPELINES-30-TC01", Ordered, ContinueOnFailure, Label("pac", "sanity", "e2e", "reuse-namespace-on-retry"), func() {
+	Describe("Configure PAC with push and pull_request events: PIPELINES-30-TC01", Ordered, ContinueOnFailure, Label("pac", "pac-gitlab", "sanity", "e2e", "reuse-namespace-on-retry"), func() {
 		var (
 			gitlabClient *gitlab.Client
 			project      *gitlab.Project
@@ -93,7 +93,7 @@ var _ = Describe("Pipelines As Code GitLab tests: PIPELINES-30", func() {
 
 	// =========================================================================
 	// =========================================================================
-	Describe("Configure PAC with on-label annotation: PIPELINES-30-TC02", Ordered, ContinueOnFailure, Label("pac", "e2e", "reuse-namespace-on-retry"), func() {
+	Describe("Configure PAC with on-label annotation: PIPELINES-30-TC02", Ordered, ContinueOnFailure, Label("pac", "pac-gitlab", "e2e", "reuse-namespace-on-retry"), func() {
 		var (
 			gitlabClient *gitlab.Client
 			project      *gitlab.Project
@@ -171,7 +171,7 @@ var _ = Describe("Pipelines As Code GitLab tests: PIPELINES-30", func() {
 
 	// =========================================================================
 	// =========================================================================
-	Describe("Configure PAC with on-comment annotation: PIPELINES-30-TC03", Ordered, ContinueOnFailure, Label("pac", "e2e", "reuse-namespace-on-retry"), func() {
+	Describe("Configure PAC with on-comment annotation: PIPELINES-30-TC03", Ordered, ContinueOnFailure, Label("pac", "pac-gitlab", "e2e", "reuse-namespace-on-retry"), func() {
 		var (
 			gitlabClient *gitlab.Client
 			project      *gitlab.Project
@@ -231,6 +231,15 @@ var _ = Describe("Pipelines As Code GitLab tests: PIPELINES-30", func() {
 			pipelines.ValidatePipelineRun(sharedClients, pipelineName, "success", namespace)
 		})
 
+		// KNOWN LIMITATION (deferred): this spec and the GitOps comment specs in
+		// TC04 post a new comment on each run, and each comment triggers a new
+		// PipelineRun. With reuse-namespace-on-retry the earlier attempt's
+		// PipelineRuns stay in the namespace, so if the comment call reports an
+		// error after GitLab already accepted it, an It-level retry re-posts and
+		// the exact-count assertions below ("N pipelineruns") count one run too
+		// many. Making this safe needs replay-safe triggers (dedup the step's
+		// comment / reconcile ambiguous API errors against existing comments) and
+		// is out of scope for this change.
 		It("should add comment /hello-world in MR", func() {
 			err := pac.AddComment(projectID, mrID, "/hello-world")
 			Expect(err).NotTo(HaveOccurred())
@@ -255,7 +264,7 @@ var _ = Describe("Pipelines As Code GitLab tests: PIPELINES-30", func() {
 
 	// =========================================================================
 	// =========================================================================
-	Describe("Configure PAC with GitOps tag commands: PIPELINES-30-TC04", Ordered, ContinueOnFailure, Label("pac", "e2e", "reuse-namespace-on-retry"), func() {
+	Describe("Configure PAC with GitOps tag commands: PIPELINES-30-TC04", Ordered, ContinueOnFailure, Label("pac", "pac-gitlab", "e2e", "reuse-namespace-on-retry"), func() {
 		var (
 			gitlabClient *gitlab.Client
 			project      *gitlab.Project
@@ -388,8 +397,8 @@ var _ = Describe("Pipelines As Code GitLab tests: PIPELINES-30", func() {
 		It("should have 4 pipelineruns within 60 seconds", func() {
 			// Gate on the /retest PipelineRun existing before validating the
 			// latest one. Without this, GetLatestPipelinerun can return the
-			// previous /test PipelineRun that step "/cancel ..." just cancelled,
-			// and the success validation fails on a cancelled run.
+			// previous /test PipelineRun that step "/cancel ..." just canceled,
+			// and the success validation fails on a canceled run.
 			Eventually(func() int {
 				prlist, err := sharedClients.PipelineRunClient.List(sharedClients.Ctx, metav1.ListOptions{})
 				if err != nil {

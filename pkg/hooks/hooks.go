@@ -38,12 +38,14 @@ type namespaceManager struct {
 	mu                sync.Mutex
 	containerToNS     map[string]string // container path -> namespace
 	containerFailed   map[string]bool   // container path -> has failure
+	clearedAttempt    map[string]int    // container path -> attempt whose stale failure flag was already cleared
 	lastContainerPath string            // track container changes for cleanup
 }
 
 var globalNSManager = &namespaceManager{
 	containerToNS:   make(map[string]string),
 	containerFailed: make(map[string]bool),
+	clearedAttempt:  make(map[string]int),
 }
 
 // CleanupNamespaces should be called from your existing AfterSuite.
@@ -129,6 +131,7 @@ func AutoNamespacePerDescribe(namespacePtr *string, clientsFunc func() *clients.
 				}
 				delete(manager.containerToNS, manager.lastContainerPath)
 				delete(manager.containerFailed, manager.lastContainerPath)
+				delete(manager.clearedAttempt, manager.lastContainerPath)
 			}
 		}
 
@@ -155,22 +158,31 @@ func AutoNamespacePerDescribe(namespacePtr *string, clientsFunc func() *clients.
 
 			// Generate unique namespace name
 			ns := names.SimpleNameGenerator.RestrictLengthWithRandomSuffix("releasetest")
-			manager.containerToNS[containerPath] = ns
-			manager.containerFailed[containerPath] = false // initialize failure tracking
 
 			log.Printf("Creating test namespace: %s for container: %s", ns, containerPath)
+			// Record the namespace only after creation succeeds. oc.CreateNewProject
+			// panics (cmd.MustSucceed) on failure; recording it first would leave a
+			// dead entry that a reuse-on-retry attempt mistakes for an existing
+			// namespace and never recreates.
 			oc.CreateNewProject(ns)
+			manager.containerToNS[containerPath] = ns
+			manager.containerFailed[containerPath] = false // initialize failure tracking
 
 			// Wait for default service account to be created by operator
 			// Kubernetes auto-creates "default" SA, but Tekton requires "pipeline" SA which is created by the operator
 			_ = waitForPipelineServiceAccount(cs, ns, "pipeline")
 		}
 
-		// On a retry that reuses the namespace, clear the stale failure flag so a
-		// passing retry lets the namespace be cleaned up (AfterEach re-sets it if
-		// this attempt also fails).
-		if reuseOnRetry && spec.NumAttempts > 1 {
+		// On a retry that reuses the namespace, clear the stale failure flag once at
+		// the start of each new attempt so a passing retry lets the namespace be
+		// cleaned up (AfterEach re-sets it if this attempt also fails). Clear only
+		// once per attempt, not in every spec's BeforeEach: in a ContinueOnFailure
+		// container later specs in the same attempt run after an earlier spec may
+		// have already failed, and re-clearing per-spec would erase that sibling's
+		// failure and let a still-needed namespace be deleted.
+		if reuseOnRetry && spec.NumAttempts > 1 && manager.clearedAttempt[containerPath] != spec.NumAttempts {
 			manager.containerFailed[containerPath] = false
+			manager.clearedAttempt[containerPath] = spec.NumAttempts
 		}
 
 		// Update lastContainerPath for next iteration

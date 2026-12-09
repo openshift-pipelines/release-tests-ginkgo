@@ -161,6 +161,16 @@ func createSmeeDeployment(c *clients.Clients, namespace, smeeURL string) error {
 // SetupSmeeDeployment creates a Smee deployment and returns the Smee URL.
 // Replaces the Gauge version that used store.PutScenarioData.
 func SetupSmeeDeployment(c *clients.Clients, namespace string) (smeeURL string, err error) {
+	// On a reused namespace (e.g. a reuse-namespace-on-retry attempt) the Smee
+	// deployment from the first attempt is still running and forwarding from its
+	// original URL. Generating a fresh URL while createSmeeDeployment leaves the
+	// existing deployment as-is would point the webhook at a URL the relay never
+	// listens on, so reuse the running deployment's URL instead.
+	if existingURL := existingSmeeURL(c, namespace); existingURL != "" {
+		log.Printf("Reusing existing Smee deployment URL in namespace %q", namespace)
+		return existingURL, nil
+	}
+
 	smeeURL, err = getNewSmeeURL()
 	if err != nil {
 		return "", fmt.Errorf("failed to get a new Smee URL: %w", err)
@@ -171,6 +181,26 @@ func SetupSmeeDeployment(c *clients.Clients, namespace string) (smeeURL string, 
 	}
 
 	return smeeURL, nil
+}
+
+// existingSmeeURL returns the SMEE_URL of an already-running gosmee-client
+// deployment in namespace, or "" when no such deployment (or URL) is present.
+func existingSmeeURL(c *clients.Clients, namespace string) string {
+	dep, err := c.KubeClient.Kube.AppsV1().Deployments(namespace).Get(context.TODO(), "gosmee-client", metav1.GetOptions{})
+	if err != nil || dep == nil {
+		return ""
+	}
+	for _, ctr := range dep.Spec.Template.Spec.Containers {
+		if ctr.Name != "gosmee-client" {
+			continue
+		}
+		for _, e := range ctr.Env {
+			if e.Name == "SMEE_URL" {
+				return e.Value
+			}
+		}
+	}
+	return ""
 }
 
 // forkProject forks a GitLab project into the specified group namespace.
@@ -410,7 +440,7 @@ func GeneratePipelineRunYaml(eventType, branch string) error {
 	}
 	// Push pipelines drive the GitOps /cancel tests. The default generated
 	// pipeline finishes in seconds, so a /cancel comment always loses the race
-	// and the PipelineRun reaches "Succeeded" instead of "Cancelled" - on every
+	// and the PipelineRun reaches "Succeeded" instead of "Canceled" - on every
 	// retry too. Make the push pipeline long-running so /cancel reliably wins.
 	if eventType == "push" {
 		if err := injectLongRunningStep(fileName, pushCancelDelaySeconds); err != nil {
@@ -429,12 +459,12 @@ func GeneratePipelineRunYaml(eventType, branch string) error {
 
 // pushCancelDelaySeconds is how long the generated push pipeline sleeps so a
 // GitOps /cancel comment can be processed while the PipelineRun is still
-// Running. Well within the Cancelled wait (config.APITimeout, 10m).
+// Running. Well within the Canceled wait (config.APITimeout, 10m).
 const pushCancelDelaySeconds = 120
 
 // injectLongRunningStep rewrites the "noop-task" step in the generated
 // PipelineRun so it sleeps for the given number of seconds, keeping the
-// PipelineRun in a Running state long enough to be cancelled.
+// PipelineRun in a Running state long enough to be canceled.
 func injectLongRunningStep(fileName string, seconds int) error {
 	data, err := os.ReadFile(filepath.Clean(fileName))
 	if err != nil {
