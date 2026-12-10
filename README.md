@@ -134,7 +134,7 @@ ginkgo run --timeout=30m ./tests/operator/
 
 ### Run all feature tests (exclude install/upgrade/uninstall)
 ```bash
-ginkgo run --label-filter='!install && !upgrade && !uninstall' --timeout=60m ./tests/...
+ginkgo run --skip-package=kindmulticluster --label-filter='!install && !upgrade && !uninstall' --timeout=60m ./tests/...
 ```
 
 ## Running Tests on a Fresh Cluster
@@ -179,7 +179,7 @@ ginkgo run --label-filter=admin --timeout=30m ./tests/...
 
 ### Run in parallel
 ```bash
-ginkgo run -p --timeout=30m ./tests/...
+ginkgo run -p --skip-package=kindmulticluster --timeout=30m ./tests/...
 ```
 
 ### Generate a JUnit report
@@ -202,6 +202,9 @@ ginkgo run --label-filter=sanity --timeout=30m --junit-report=report.xml ./tests
 | `all` | *(none)* | `tests/...` |
 | `<any string>` | used directly as `--label-filter` | `tests/...` |
 
+Recursive wrapper runs exclude the dedicated Kind suite. For raw recursive
+Ginkgo invocations, use `--skip-package=kindmulticluster` to do the same.
+
 ```bash
 ./scripts/run-tests.sh e2e
 LABEL_FILTER='triggers && sanity' ./scripts/run-tests.sh
@@ -223,13 +226,13 @@ LABEL_FILTER='triggers && sanity' ./scripts/run-tests.sh
 | Hub | `hub` | `tests/hub/` |
 | Metrics | `metrics` | `tests/metrics/` |
 | Versions | `versions` | `tests/versions/` |
-| Tekton Kueue | `tekton-kueue`, `install`, `workload`, `admin` | `tests/tektonkueue/` |
+| Tekton Kueue | `tekton-kueue`, `install`, `workload`, `webhook`, `admin`, `multicluster` | `tests/tektonkueue/` |
 | TLS Scanner | `tls-scan` | `tests/tls/` |
 | Shipwright Build | `shipwright`, `buildah`, `s2i`, `buildpacks`, `buildpacks-extender` | `tests/shipwright/` |
 
 ## Test Case ID Mapping
 
-All tests are mapped to PIPELINES test case IDs for Polarion integration. See `tc_spec_map.json` for the complete mapping of all 45 test cases to their corresponding test files.
+All tests are mapped to PIPELINES test case IDs for Polarion integration. See `tc_spec_map.json` for the complete mapping of all 46 test cases to their corresponding test files.
 
 ### Assigning TC IDs to New Tests
 
@@ -242,26 +245,79 @@ When adding new tests:
 
 Provide one hub kubeconfig and at least one spoke kubeconfig. Test-binary flags must follow `--`.
 
+The install specs default to `redhat-operators`. The workload spec defaults to
+`custom-operators` for nightly or stage builds. To test a nightly or stage
+build, publish the desired operator index and create its CatalogSource on
+**each hub and spoke**:
+
+```bash
+# Set PIPELINES_INDEX_IMAGE to the nightly or stage index image you want to test.
+oc --kubeconfig /path/to/cluster apply -f - <<EOF
+apiVersion: operators.coreos.com/v1alpha1
+kind: CatalogSource
+metadata:
+  name: custom-operators
+  namespace: openshift-marketplace
+spec:
+  sourceType: grpc
+  image: ${PIPELINES_INDEX_IMAGE:?set the nightly or stage index image}
+EOF
+```
+
+Repeat for every cluster. The index must contain the OpenShift Pipelines package
+and the channel selected with `--pipelines-channel` (default `latest`). Registry
+credentials must already be available to OLM if the index or payload is private.
+Pass the CatalogSource object name as `--catalogsource <name>` after `--`,
+just as for an OLM install. Alternatively, set `CATALOG_SOURCE=<name>` in
+the test process environment. Pass the index image in `spec.image` above,
+not as the `--catalogsource` value.
+Kueue and cert-manager continue to use `redhat-operators`.
+
 Bootstrap the required operators:
 
 ```bash
 ginkgo run --procs=1 --label-filter='tekton-kueue && install' ./tests/tektonkueue -- \
   --kubeconfig /path/to/hub \
-  --spoke-kubeconfig /path/to/spoke-1
+  --spoke-kubeconfig /path/to/spoke-1 \
+  --catalogsource custom-operators --pipelines-channel latest
 ```
 
-Validate multi-cluster PipelineRun execution:
+Validate multi-cluster PipelineRun execution on the prepared clusters. This
+workload uses the dedicated `multicluster` label, not the generic `e2e` label:
 
 ```bash
-ginkgo run --procs=1 --grace-period=25m --label-filter='tekton-kueue && workload' ./tests/tektonkueue -- \
+ginkgo run --procs=1 --grace-period=25m --label-filter='multicluster && workload' ./tests/tektonkueue -- \
   --kubeconfig /path/to/hub \
   --spoke-kubeconfig /path/to/spoke-1 \
-  --spoke-kubeconfig /path/to/spoke-2
+  --spoke-kubeconfig /path/to/spoke-2 \
+  --catalogsource custom-operators --pipelines-channel latest
 ```
 
-Repeat `--spoke-kubeconfig` for additional spokes and optionally provide one matching `--spoke-context` per spoke. The workload test makes every configured spoke eligible, creates a PipelineRun on the hub, verifies execution and marker-bearing step logs on exactly one spoke, and verifies that terminal status returns to the hub.
+The workload test rejects an existing Pipelines subscription on a different
+catalog or channel. Prepare the desired build first; the test does not switch an
+administrator's installation. A matching subscription can still select different
+payloads over time, so retain the installed CSV and index digest with your results.
+
+Repeat `--spoke-kubeconfig` for additional spokes and optionally provide one matching `--spoke-context` per spoke. The workload test sets up the hub and spokes once for both queue scenarios. It makes every configured spoke eligible and submits two hub PipelineRuns: one without a queue label and one with a distinct valid queue label. It verifies webhook defaulting and preservation, worker `managedBy` removal, Running and terminal status propagation, execution on exactly one spoke, and marker-bearing step logs.
 
 The workload test temporarily configures and restores `TektonConfig.spec.scheduler`, Kueue, scoped worker credentials, RBAC, queues, and test-owned network access. Test namespaces and resources are removed even after failure. OLM operator installations remain available, matching the install suite. Secret synchronization, CEL routing, and NetworkPolicy behavior are separate coverage.
+
+### Running the Kind multicluster admission smoke
+
+No existing OpenShift clusters or kubeconfig secrets are required:
+
+```bash
+bash scripts/kind-multicluster.sh
+```
+
+The script creates a disposable hub and spoke, installs pinned released
+controllers, and runs both queue-defaulting and queue-preservation cases through
+the real API admission chain. It verifies remote execution, status return, and
+direct spoke logs, then exports diagnostics and deletes its clusters.
+The `Kind multicluster admission` GitHub Actions workflow runs the same command.
+See [prerequisites, component pins, and coverage boundaries](testdata/kind-multicluster/README.md).
+This released-component smoke is separate from the OpenShift nightly/stage
+operator tests above; it does not install an OLM custom catalog.
 
 ### Running the Chains suite
 

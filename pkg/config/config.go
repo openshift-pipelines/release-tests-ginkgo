@@ -253,11 +253,14 @@ type EnvironmentFlags struct {
 	PipelineOperatorChannel      string
 	CertManagerOperatorChannel   string
 	KueueOperatorChannel         string
+	catalogSourceFromEnv         bool
 }
 
 func initializeFlags() *EnvironmentFlags {
+	// The properties file also sets CATALOG_SOURCE; that is not a user override.
+	catalogSourceFromEnv := os.Getenv("CATALOG_SOURCE") != ""
 	LoadDefaultProperties()
-	var f EnvironmentFlags
+	f := EnvironmentFlags{catalogSourceFromEnv: catalogSourceFromEnv}
 	flag.StringVar(&f.Cluster, "cluster", "",
 		"Provide the cluster to test against. Defaults to the current cluster in kubeconfig.")
 
@@ -311,7 +314,7 @@ func initializeFlags() *EnvironmentFlags {
 		defaultCatalogSource = "redhat-operators"
 	}
 	flag.StringVar(&f.CatalogSource, "catalogsource", defaultCatalogSource,
-		"Provide defaultCatalogSource to subscribe operator from. By default `custom-operators` will be used.")
+		"CatalogSource to subscribe to; overrides CATALOG_SOURCE and suite defaults.")
 
 	defaultSubscriptionName := os.Getenv("SUBSCRIPTION_NAME")
 	if defaultSubscriptionName == "" {
@@ -364,6 +367,21 @@ func initializeFlags() *EnvironmentFlags {
 	f.IsDisconnected = defaultIsDiconnected
 
 	return &f
+}
+
+// CatalogSourceOr returns the explicit CLI or environment catalog, or fallback.
+// Call it after command-line flags have been parsed.
+func (f *EnvironmentFlags) CatalogSourceOr(fallback string) string {
+	explicit := f.catalogSourceFromEnv
+	flag.Visit(func(arg *flag.Flag) {
+		if arg.Name == "catalogsource" {
+			explicit = true
+		}
+	})
+	if explicit {
+		return f.CatalogSource
+	}
+	return fallback
 }
 
 // LoadDefaultProperties reads env/default/default.properties and sets each key as an

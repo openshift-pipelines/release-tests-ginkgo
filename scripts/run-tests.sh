@@ -15,7 +15,7 @@ set -euo pipefail
 #   e2e             Run e2e-labeled tests
 #   e2e-connected   Run e2e tests excluding disconnected
 #   disconnected    Run disconnected-labeled tests
-#   all             Run all tests (no label filter)
+#   all             Run all tests except the dedicated Kind suite (no label filter)
 #   <custom>        Any other string is passed as --label-filter value
 #
 # Options:
@@ -150,6 +150,12 @@ GINKGO_ARGS=(
     "--randomize-all"
     "-v"
 )
+
+# Recursive runs do not provision the Kind hub and spoke. A direct suite path
+# still runs the Kind specs and lets them enforce their kubeconfig requirements.
+if [[ "$TEST_PATH" == */... ]]; then
+    GINKGO_ARGS+=("--skip-package=kindmulticluster")
+fi
 
 # Add label filter if set
 if [[ -n "$LABEL_FILTER" ]]; then
