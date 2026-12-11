@@ -161,6 +161,16 @@ func createSmeeDeployment(c *clients.Clients, namespace, smeeURL string) error {
 // SetupSmeeDeployment creates a Smee deployment and returns the Smee URL.
 // Replaces the Gauge version that used store.PutScenarioData.
 func SetupSmeeDeployment(c *clients.Clients, namespace string) (smeeURL string, err error) {
+	// On a reused namespace (e.g. a reuse-namespace-on-retry attempt) the Smee
+	// deployment from the first attempt is still running and forwarding from its
+	// original URL. Generating a fresh URL while createSmeeDeployment leaves the
+	// existing deployment as-is would point the webhook at a URL the relay never
+	// listens on, so reuse the running deployment's URL instead.
+	if existingURL := existingSmeeURL(c, namespace); existingURL != "" {
+		log.Printf("Reusing existing Smee deployment URL in namespace %q", namespace)
+		return existingURL, nil
+	}
+
 	smeeURL, err = getNewSmeeURL()
 	if err != nil {
 		return "", fmt.Errorf("failed to get a new Smee URL: %w", err)
@@ -171,6 +181,26 @@ func SetupSmeeDeployment(c *clients.Clients, namespace string) (smeeURL string, 
 	}
 
 	return smeeURL, nil
+}
+
+// existingSmeeURL returns the SMEE_URL of an already-running gosmee-client
+// deployment in namespace, or "" when no such deployment (or URL) is present.
+func existingSmeeURL(c *clients.Clients, namespace string) string {
+	dep, err := c.KubeClient.Kube.AppsV1().Deployments(namespace).Get(context.TODO(), "gosmee-client", metav1.GetOptions{})
+	if err != nil || dep == nil {
+		return ""
+	}
+	for _, ctr := range dep.Spec.Template.Spec.Containers {
+		if ctr.Name != "gosmee-client" {
+			continue
+		}
+		for _, e := range ctr.Env {
+			if e.Name == "SMEE_URL" {
+				return e.Value
+			}
+		}
+	}
+	return ""
 }
 
 // forkProject forks a GitLab project into the specified group namespace.
@@ -408,12 +438,88 @@ func GeneratePipelineRunYaml(eventType, branch string) error {
 	if err := generatePipelineRun(eventType, branch, fileName); err != nil {
 		return fmt.Errorf("failed to generate pipelinerun: %w", err)
 	}
+	// Push pipelines drive the GitOps /cancel tests. The default generated
+	// pipeline finishes in seconds, so a /cancel comment always loses the race
+	// and the PipelineRun reaches "Succeeded" instead of "Canceled" - on every
+	// retry too. Make the push pipeline long-running so /cancel reliably wins.
+	if eventType == "push" {
+		if err := injectLongRunningStep(fileName, pushCancelDelaySeconds); err != nil {
+			return fmt.Errorf("failed to make push pipeline long-running: %w", err)
+		}
+	}
 	fileContent, err := os.ReadFile(filepath.Clean(fileName))
 	if err != nil {
 		return fmt.Errorf("could not read file %s: %w", fileName, err)
 	}
 	if err := validateYAML(fileContent); err != nil {
 		return fmt.Errorf("invalid YAML content: %w", err)
+	}
+	return nil
+}
+
+// pushCancelDelaySeconds is how long the generated push pipeline sleeps so a
+// GitOps /cancel comment can be processed while the PipelineRun is still
+// Running. Well within the Canceled wait (config.APITimeout, 10m).
+const pushCancelDelaySeconds = 120
+
+// injectLongRunningStep rewrites the "noop-task" step in the generated
+// PipelineRun so it sleeps for the given number of seconds, keeping the
+// PipelineRun in a Running state long enough to be canceled.
+func injectLongRunningStep(fileName string, seconds int) error {
+	data, err := os.ReadFile(filepath.Clean(fileName))
+	if err != nil {
+		return fmt.Errorf("failed to read YAML file: %w", err)
+	}
+
+	var content map[any]any
+	if err := yaml.Unmarshal(data, &content); err != nil {
+		return fmt.Errorf("failed to unmarshal YAML: %w", err)
+	}
+
+	spec, ok := content["spec"].(map[any]any)
+	if !ok {
+		return fmt.Errorf("spec not found in generated PipelineRun")
+	}
+	pipelineSpec, ok := spec["pipelineSpec"].(map[any]any)
+	if !ok {
+		return fmt.Errorf("spec.pipelineSpec not found in generated PipelineRun")
+	}
+	tasks, ok := pipelineSpec["tasks"].([]any)
+	if !ok {
+		return fmt.Errorf("spec.pipelineSpec.tasks not found in generated PipelineRun")
+	}
+
+	injected := false
+	for _, t := range tasks {
+		task, ok := t.(map[any]any)
+		if !ok || task["name"] != "noop-task" {
+			continue
+		}
+		taskSpec, ok := task["taskSpec"].(map[any]any)
+		if !ok {
+			return fmt.Errorf("noop-task taskSpec not found in generated PipelineRun")
+		}
+		steps, ok := taskSpec["steps"].([]any)
+		if !ok || len(steps) == 0 {
+			return fmt.Errorf("noop-task steps not found in generated PipelineRun")
+		}
+		step, ok := steps[0].(map[any]any)
+		if !ok {
+			return fmt.Errorf("noop-task step is not a mapping in generated PipelineRun")
+		}
+		step["script"] = fmt.Sprintf("sleep %d\n", seconds)
+		injected = true
+	}
+	if !injected {
+		return fmt.Errorf("noop-task not found in generated PipelineRun")
+	}
+
+	out, err := yaml.Marshal(content)
+	if err != nil {
+		return fmt.Errorf("failed to marshal YAML: %w", err)
+	}
+	if err := os.WriteFile(fileName, out, 0600); err != nil {
+		return fmt.Errorf("failed to write YAML file: %w", err)
 	}
 	return nil
 }

@@ -16,7 +16,7 @@ var _ = Describe("Pipelines As Code GitHub tests: PIPELINES-35", func() {
 
 	// =========================================================================
 	// =========================================================================
-	Describe("Configure PAC in GitHub Project: PIPELINES-35-TC01", Ordered, ContinueOnFailure, Label("pac", "sanity", "e2e"), func() {
+	Describe("Configure PAC in GitHub Project: PIPELINES-35-TC01", Ordered, ContinueOnFailure, Label("pac", "pac-github", "sanity", "e2e", "reuse-namespace-on-retry"), func() {
 		var (
 			owner               string
 			repoName            string
@@ -27,6 +27,8 @@ var _ = Describe("Pipelines As Code GitHub tests: PIPELINES-35", func() {
 		)
 
 		BeforeAll(func() {
+			requireGitHubEnv()
+
 			namespace = store.Namespace()
 			lastNamespace = namespace
 

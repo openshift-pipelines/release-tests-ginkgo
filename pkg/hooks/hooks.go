@@ -23,17 +23,29 @@ import (
 
 var oc = occmd.OC{}
 
+const (
+	// noAutoNamespaceLabel marks a container that manages its own namespaces;
+	// the auto-namespace hook skips creation for it.
+	noAutoNamespaceLabel = "no-auto-namespace"
+	// reuseNamespaceOnRetryLabel marks a stateful Ordered container that must
+	// keep its first-attempt namespace across retries, so a retried spec can
+	// still see resources that earlier specs in the same container created.
+	reuseNamespaceOnRetryLabel = "reuse-namespace-on-retry"
+)
+
 // namespaceManager holds the state for automatic namespace management.
 type namespaceManager struct {
 	mu                sync.Mutex
 	containerToNS     map[string]string // container path -> namespace
 	containerFailed   map[string]bool   // container path -> has failure
+	clearedAttempt    map[string]int    // container path -> attempt whose stale failure flag was already cleared
 	lastContainerPath string            // track container changes for cleanup
 }
 
 var globalNSManager = &namespaceManager{
 	containerToNS:   make(map[string]string),
 	containerFailed: make(map[string]bool),
+	clearedAttempt:  make(map[string]int),
 }
 
 // CleanupNamespaces should be called from your existing AfterSuite.
@@ -79,14 +91,27 @@ func AutoNamespacePerDescribe(namespacePtr *string, clientsFunc func() *clients.
 	BeforeEach(func() {
 		spec := CurrentSpecReport()
 
-		// Build container path from hierarchy (exclude the It block itself)
-		// Include NumAttempts so retries get a fresh namespace
+		// Build container path from hierarchy (exclude the It block itself).
 		baseContainerPath := strings.Join(spec.ContainerHierarchyTexts, " > ")
+
+		// A container opts out of auto-namespace management with
+		// Label("no-auto-namespace") (it manages its own namespaces), or opts into
+		// namespace reuse across retries with Label("reuse-namespace-on-retry").
+		optOut := hasLabel(spec, noAutoNamespaceLabel)
+		reuseOnRetry := hasLabel(spec, reuseNamespaceOnRetryLabel)
+
+		// By default a retry gets a fresh namespace via a unique "[attempt-N]" key.
+		// Stateful Ordered containers (build-then-verify) set
+		// reuse-namespace-on-retry so a retried spec keeps the first-attempt
+		// namespace and can still see resources earlier specs created.
 		containerPath := baseContainerPath
 		if spec.NumAttempts > 1 {
-			// This is a retry - append attempt number to get unique key
-			log.Printf("Retry detected: Attempt #%d for '%s'", spec.NumAttempts, baseContainerPath)
-			containerPath = fmt.Sprintf("%s [attempt-%d]", baseContainerPath, spec.NumAttempts)
+			if reuseOnRetry {
+				log.Printf("Retry detected: Attempt #%d for '%s' - reusing namespace", spec.NumAttempts, baseContainerPath)
+			} else {
+				log.Printf("Retry detected: Attempt #%d for '%s'", spec.NumAttempts, baseContainerPath)
+				containerPath = fmt.Sprintf("%s [attempt-%d]", baseContainerPath, spec.NumAttempts)
+			}
 		}
 
 		manager.mu.Lock()
@@ -106,23 +131,11 @@ func AutoNamespacePerDescribe(namespacePtr *string, clientsFunc func() *clients.
 				}
 				delete(manager.containerToNS, manager.lastContainerPath)
 				delete(manager.containerFailed, manager.lastContainerPath)
+				delete(manager.clearedAttempt, manager.lastContainerPath)
 			}
 		}
 
-		// If the container opts out of auto-namespace management (Label("no-auto-namespace")),
-		// skip creation — the test manages its own static namespaces.
-		optOut := false
-		for _, clabels := range spec.ContainerHierarchyLabels {
-			for _, l := range clabels {
-				if l == "no-auto-namespace" {
-					optOut = true
-					break
-				}
-			}
-			if optOut {
-				break
-			}
-		}
+		// Containers that manage their own namespaces skip auto-creation.
 		if optOut {
 			manager.lastContainerPath = containerPath
 			return
@@ -145,15 +158,31 @@ func AutoNamespacePerDescribe(namespacePtr *string, clientsFunc func() *clients.
 
 			// Generate unique namespace name
 			ns := names.SimpleNameGenerator.RestrictLengthWithRandomSuffix("releasetest")
-			manager.containerToNS[containerPath] = ns
-			manager.containerFailed[containerPath] = false // initialize failure tracking
 
 			log.Printf("Creating test namespace: %s for container: %s", ns, containerPath)
+			// Record the namespace only after creation succeeds. oc.CreateNewProject
+			// panics (cmd.MustSucceed) on failure; recording it first would leave a
+			// dead entry that a reuse-on-retry attempt mistakes for an existing
+			// namespace and never recreates.
 			oc.CreateNewProject(ns)
+			manager.containerToNS[containerPath] = ns
+			manager.containerFailed[containerPath] = false // initialize failure tracking
 
 			// Wait for default service account to be created by operator
 			// Kubernetes auto-creates "default" SA, but Tekton requires "pipeline" SA which is created by the operator
 			_ = waitForPipelineServiceAccount(cs, ns, "pipeline")
+		}
+
+		// On a retry that reuses the namespace, clear the stale failure flag once at
+		// the start of each new attempt so a passing retry lets the namespace be
+		// cleaned up (AfterEach re-sets it if this attempt also fails). Clear only
+		// once per attempt, not in every spec's BeforeEach: in a ContinueOnFailure
+		// container later specs in the same attempt run after an earlier spec may
+		// have already failed, and re-clearing per-spec would erase that sibling's
+		// failure and let a still-needed namespace be deleted.
+		if reuseOnRetry && spec.NumAttempts > 1 && manager.clearedAttempt[containerPath] != spec.NumAttempts {
+			manager.containerFailed[containerPath] = false
+			manager.clearedAttempt[containerPath] = spec.NumAttempts
 		}
 
 		// Update lastContainerPath for next iteration
@@ -178,10 +207,10 @@ func AutoNamespacePerDescribe(namespacePtr *string, clientsFunc func() *clients.
 	AfterEach(func() {
 		spec := CurrentSpecReport()
 		if spec.Failed() {
-			// Use same containerPath calculation as BeforeEach to match the namespace key
+			// Use the same key calculation as BeforeEach so the namespace matches.
 			baseContainerPath := strings.Join(spec.ContainerHierarchyTexts, " > ")
 			containerPath := baseContainerPath
-			if spec.NumAttempts > 1 {
+			if spec.NumAttempts > 1 && !hasLabel(spec, reuseNamespaceOnRetryLabel) {
 				containerPath = fmt.Sprintf("%s [attempt-%d]", baseContainerPath, spec.NumAttempts)
 			}
 
@@ -193,6 +222,18 @@ func AutoNamespacePerDescribe(namespacePtr *string, clientsFunc func() *clients.
 	})
 
 	return true
+}
+
+// hasLabel reports whether any container in the spec's hierarchy carries label.
+func hasLabel(spec SpecReport, label string) bool {
+	for _, clabels := range spec.ContainerHierarchyLabels {
+		for _, l := range clabels {
+			if l == label {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // waitForPipelineServiceAccount waits for the pipeline service account to be created

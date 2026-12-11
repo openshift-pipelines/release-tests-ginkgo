@@ -1,7 +1,9 @@
 package chains_test
 
 import (
+	"fmt"
 	"os"
+	"strings"
 
 	. "github.com/onsi/ginkgo/v2" //nolint:revive,staticcheck // dot import is idiomatic for Ginkgo
 	. "github.com/onsi/gomega"    //nolint:revive,staticcheck // dot import is idiomatic for Gomega
@@ -11,6 +13,27 @@ import (
 )
 
 var oc = occmd.OC{}
+
+// requireChainsEnv fails the spec when any environment variable the image and
+// attestation chains tests depend on is unset. It reports every required
+// variable in one message (and which are missing) instead of skipping silently,
+// so a misconfigured run is visible rather than a green skip.
+// Only variable names are logged, never their values (the docker config holds
+// registry credentials).
+func requireChainsEnv() {
+	required := []string{"CHAINS_REPOSITORY", "CHAINS_DOCKER_CONFIG_JSON"}
+	var missing []string
+	for _, v := range required {
+		if os.Getenv(v) == "" {
+			missing = append(missing, v)
+		}
+	}
+	if len(missing) > 0 {
+		Fail(fmt.Sprintf(
+			"chains image tests require these environment variables to be exported: %s\nmissing: %s",
+			strings.Join(required, ", "), strings.Join(missing, ", ")))
+	}
+}
 
 var _ = Describe("Tekton Chains: PIPELINES-27", Label("chains", "e2e"), func() {
 
@@ -52,15 +75,9 @@ var _ = Describe("Tekton Chains: PIPELINES-27", Label("chains", "e2e"), func() {
 		})
 	})
 
-	Describe("Using Tekton Chains to sign and verify image and provenance: PIPELINES-27-TC03", Label("image"), Ordered, ContinueOnFailure, func() {
+	Describe("Using Tekton Chains to sign and verify image and provenance: PIPELINES-27-TC03", Label("image", "reuse-namespace-on-retry"), Ordered, ContinueOnFailure, func() {
 		BeforeAll(func() {
-			if os.Getenv("CHAINS_REPOSITORY") == "" {
-				Skip("CHAINS_REPOSITORY not set -- skipping image signature test")
-			}
-
-			if os.Getenv("CHAINS_DOCKER_CONFIG_JSON") == "" {
-				Skip("CHAINS_DOCKER_CONFIG_JSON not set -- skipping image signature test")
-			}
+			requireChainsEnv()
 
 			// Update TektonConfig for image signing with OCI storage
 			operator.UpdateTektonConfigForChains("in-toto", "oci", "oci", "true", os.Getenv("CHAINS_REPOSITORY"))
@@ -96,15 +113,9 @@ var _ = Describe("Tekton Chains: PIPELINES-27", Label("chains", "e2e"), func() {
 		})
 	})
 
-	Describe("Using Tekton Chains with OCI 1.1 Referrers API (sigstore-bundle mode): PIPELINES-27-TC04", Label("sigstore-bundle", "image"), Ordered, ContinueOnFailure, func() {
+	Describe("Using Tekton Chains with OCI 1.1 Referrers API (sigstore-bundle mode): PIPELINES-27-TC04", Label("sigstore-bundle", "image", "reuse-namespace-on-retry"), Ordered, ContinueOnFailure, func() {
 		BeforeAll(func() {
-			if os.Getenv("CHAINS_REPOSITORY") == "" {
-				Skip("CHAINS_REPOSITORY not set -- skipping sigstore-bundle test")
-			}
-
-			if os.Getenv("CHAINS_DOCKER_CONFIG_JSON") == "" {
-				Skip("CHAINS_DOCKER_CONFIG_JSON not set -- skipping sigstore-bundle test")
-			}
+			requireChainsEnv()
 
 			// Update TektonConfig for OCI storage with sigstore-bundle encoding format
 			operator.UpdateTektonConfigForChains("in-toto", "oci", "oci", "true", os.Getenv("CHAINS_REPOSITORY"), "sigstore-bundle")

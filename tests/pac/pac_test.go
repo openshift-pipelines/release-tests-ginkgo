@@ -18,7 +18,7 @@ var _ = Describe("Pipelines As Code TektonConfig tests: PIPELINES-20", func() {
 
 	// =========================================================================
 	// =========================================================================
-	Describe("Enable/Disable PAC: PIPELINES-20-TC01", Ordered, Serial, ContinueOnFailure, Label("pac", "sanity"), func() {
+	Describe("Enable/Disable PAC: PIPELINES-20-TC01", Ordered, Serial, ContinueOnFailure, Label("pac", "sanity", "reuse-namespace-on-retry"), func() {
 
 		BeforeAll(func() {
 			lastNamespace = config.TargetNamespace
