@@ -109,6 +109,35 @@ const (
 	// WebhookTLSCipherSuitesEnvVar is the env var name for TLS cipher suites on knative
 	// webhook-based components.
 	WebhookTLSCipherSuitesEnvVar = "WEBHOOK_TLS_CIPHER_SUITES"
+	// TLSCurvePreferencesEnvVar is the env var for TLS named-group preferences on
+	// non-knative components (e.g. tekton-results-api). Values use Knative names
+	// (P-256), not OpenShift API / IANA names (secp256r1).
+	TLSCurvePreferencesEnvVar = "TLS_CURVE_PREFERENCES"
+	// WebhookTLSCurvePreferencesEnvVar is the knative-webhook form of
+	// TLSCurvePreferencesEnvVar (WEBHOOK_ prefix).
+	WebhookTLSCurvePreferencesEnvVar = "WEBHOOK_TLS_CURVE_PREFERENCES"
+
+	// TLSCurveX25519MLKEM768 is the Knative / nginx name for the PQC hybrid group.
+	TLSCurveX25519MLKEM768 = "X25519MLKEM768"
+	// TLSCurveX25519 is the Knative / nginx name for X25519.
+	TLSCurveX25519 = "X25519"
+	// TLSCurveP256 is the Knative / nginx name for NIST P-256.
+	TLSCurveP256 = "P-256"
+	// TLSCurveP384 is the Knative / nginx name for NIST P-384.
+	TLSCurveP384 = "P-384"
+	// TLSCurveP521 is the Knative / nginx name for NIST P-521.
+	TLSCurveP521 = "P-521"
+	// TLSCurveIANAP256 is an OpenShift API / IANA name that must not appear in
+	// injected curve env vars or nginx ssl_ecdh_curve after conversion.
+	TLSCurveIANAP256 = "secp256r1"
+	// TLSCurveIANAP384 is the OpenShift API / IANA name for P-384.
+	TLSCurveIANAP384 = "secp384r1"
+	// TLSCurveIANAP521 is the OpenShift API / IANA name for P-521.
+	TLSCurveIANAP521 = "secp521r1"
+
+	// TLSProfileCustom is the Custom TLS profile type used to inject a distinct
+	// groups list (Intermediate/Modern share the same default groups).
+	TLSProfileCustom = "Custom"
 
 	// TLSVersionTLS10 is the TLS version string "1.0" as injected by the Tekton Operator
 	// into component env vars (short numeric format, not Go's "VersionTLS10").
@@ -130,6 +159,10 @@ const (
 	// NginxConsolePluginConfigMap is the ConfigMap holding the nginx configuration
 	// for pipelines-console-plugin. Contains nginx.conf with ssl_protocols directives.
 	NginxConsolePluginConfigMap = "pipelines-console-plugin"
+	// NginxSSLProtocolsDirective is the nginx directive name for TLS protocol versions.
+	NginxSSLProtocolsDirective = "ssl_protocols"
+	// NginxSSLECDHCurveDirective is the nginx directive name for TLS named groups.
+	NginxSSLECDHCurveDirective = "ssl_ecdh_curve"
 
 	// TriggersSecretToken is a token used in triggers tests.
 	TriggersSecretToken = "1234567"
@@ -167,6 +200,43 @@ const (
 	// KueueOperatorPackageName is the Kueue OLM package name.
 	KueueOperatorPackageName = "kueue-operator"
 )
+
+// CustomTLSAPIGroups is a distinctive OpenShift API TLSGroup list used in Custom
+// profile tests. Only secp384r1: OCP documents supported groups as
+// X25519MLKEM768/X25519/secp256r1/secp384r1 (not secp521r1), and a singleton is
+// distinct from Intermediate/Modern defaults (and from FIPS Intermediate, which
+// still includes secp256r1). NIST-only so the same expectation works on FIPS.
+var CustomTLSAPIGroups = []string{
+	TLSCurveIANAP384,
+}
+
+// CustomTLSKnativeCurves are the Knative env-var tokens expected after IANA→Knative
+// conversion of CustomTLSAPIGroups (secp384r1→P-384).
+var CustomTLSKnativeCurves = []string{
+	TLSCurveP384,
+}
+
+// CustomTLSNginxECDHCurves are the OpenSSL tokens expected in ssl_ecdh_curve for
+// CustomTLSAPIGroups (colon-separated in nginx).
+var CustomTLSNginxECDHCurves = []string{
+	TLSCurveP384,
+}
+
+// IntermediateNonFIPSKnativeCurves are Knative tokens typically present for the
+// Intermediate profile on non-FIPS clusters after IANA→Knative conversion.
+var IntermediateNonFIPSKnativeCurves = []string{
+	TLSCurveX25519MLKEM768,
+	TLSCurveX25519,
+	TLSCurveP256,
+	TLSCurveP384,
+}
+
+// IntermediateFIPSKnativeCurves are Knative tokens expected for Intermediate on
+// FIPS (X25519 / ML-KEM stripped; NIST P-curves retained).
+var IntermediateFIPSKnativeCurves = []string{
+	TLSCurveP256,
+	TLSCurveP384,
+}
 
 // TektonInstallersetNamePrefixes lists the name prefixes of all TektonInstallerSet resources.
 var TektonInstallersetNamePrefixes = [29]string{
