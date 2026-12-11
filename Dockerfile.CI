@@ -3,8 +3,12 @@
 # Published as quay.io/openshift-pipeline/release-tests-ginkgo:latest
 FROM quay.io/fedora/fedora:44
 
+# Match go.mod, including the standard library security fixes.
+COPY --from=docker.io/library/golang:1.26.11 /usr/local/go /usr/local/go
+ENV PATH="/usr/local/go/bin:${PATH}"
+
 RUN dnf update -y &&\
-    dnf install -y --setopt=tsflags=nodocs azure-cli git go gpgme jq make openssl python-unversioned-command python3 python3-antlr4-runtime python3-pip skopeo unzip vim wget yq && \
+    dnf install -y --setopt=tsflags=nodocs azure-cli git gpgme jq make openssl python-unversioned-command python3 python3-antlr4-runtime python3-pip skopeo unzip vim wget yq && \
     dnf clean all -y && rm -fR /var/cache/dnf
 
 RUN pip install pyyaml reportportal-client
